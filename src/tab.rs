@@ -112,6 +112,7 @@ pub struct Tab {
     focused: bool,
     occluded: bool,
     close_armed: usize,
+    pub opened: Instant,
 }
 
 pub fn grid_size(window: PhysicalSize<u32>, m: &Metrics, padding: f32) -> Size {
@@ -151,6 +152,7 @@ impl Tab {
             focused: false,
             occluded: false,
             close_armed: 0,
+            opened: Instant::now(),
         }
     }
 
@@ -399,6 +401,10 @@ impl Tab {
 
     fn shortcut(&mut self, key: &Key, config: &Config, gpu: &mut Renderer) -> Option<Action> {
         let shift = self.mods.shift_key();
+        // Doing something else in between takes back "close again".
+        if matches!(key, Key::Character(c) if !c.eq_ignore_ascii_case("w")) {
+            self.close_armed = 0;
+        }
         match key {
             Key::Named(NamedKey::ArrowUp) => self.select_neighbour(true),
             Key::Named(NamedKey::ArrowDown) => self.select_neighbour(false),
@@ -950,10 +956,13 @@ impl Tab {
             search.scan(&state.term, state.changes, true);
         } else if !search.waiting {
             search.waiting = true;
-            let window = self.window.clone();
+            // Weak, so that a window closed meanwhile is gone at once.
+            let window = Arc::downgrade(&self.window);
             std::thread::spawn(move || {
                 std::thread::sleep(wait);
-                window.request_redraw();
+                if let Some(window) = window.upgrade() {
+                    window.request_redraw();
+                }
             });
         }
     }

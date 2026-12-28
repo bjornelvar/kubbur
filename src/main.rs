@@ -15,7 +15,7 @@ mod tab;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -62,7 +62,7 @@ struct App {
     warning: Option<String>,
     start_dir: Option<PathBuf>,
     start_launch: Option<Launch>,
-    /// No DIR and no --launch: reopen what was open before.
+    /// No DIR and no --launch: reopen what was open before, and remember what is open now.
     plain_start: bool,
     saver: Saver,
     /// Tabs closed by hand, for Cmd+Shift+T.
@@ -321,13 +321,21 @@ impl App {
     }
 
     fn close(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        self.remove(event_loop, id, false);
+    }
+
+    /// `failed`: the shell ended as soon as it started.
+    fn remove(&mut self, event_loop: &ActiveEventLoop, id: WindowId, failed: bool) {
         // Cmd+W, the close button and `exit` come here; shells ending because the app quits do not count.
         if let Some(tab) = self.tabs.remove(&id).filter(|_| !self.quitting) {
             self.closed.push(tab.saved());
         }
         self.order.retain(|w| *w != id);
-        // Closing the last one is how you say you are done: nothing is saved then.
-        self.save_session();
+        // Closing the last one is how you say you are done: nothing is saved then. A shell that
+        // could not run (a typo in .zshrc or the config) says nothing about what you want back.
+        if !failed {
+            self.save_session();
+        }
         if self.tabs.is_empty() {
             event_loop.exit();
         }
@@ -405,7 +413,10 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            UserEvent::Session(id, Notice::Exited) => self.close(event_loop, id),
+            UserEvent::Session(id, Notice::Exited) => {
+                let failed = self.tabs.get(&id).is_some_and(|tab| tab.opened.elapsed() < Duration::from_secs(2));
+                self.remove(event_loop, id, failed);
+            },
             UserEvent::Session(_, Notice::Cwd) => self.save_session(),
             UserEvent::Session(id, Notice::Changed) => {
                 if let Some(tab) = self.tabs.get_mut(&id) {
@@ -579,7 +590,7 @@ fn main() {
         start_dir,
         start_launch,
         plain_start,
-        saver: Saver::new(config_restore),
+        saver: Saver::new(config_restore && plain_start),
         closed: Closed::default(),
         quitting: false,
         order: Vec::new(),

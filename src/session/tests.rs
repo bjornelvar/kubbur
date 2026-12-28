@@ -375,7 +375,7 @@ fn slow_commands_are_announced_once() {
     shell.run("(exit 5)", 4);
     let notes = shell.notes.lock().unwrap();
     assert_eq!(notes.len(), 2, "{notes:?}");
-    assert_eq!((notes[0].title.as_str(), notes[0].failed), ("sleep 1.1", false));
+    assert_eq!((notes[0].title.as_str(), notes[0].failed), ("sleep", false));
     assert!(notes[0].body.starts_with("Done in 1.1"), "{}", notes[0].body);
     assert!(notes[1].failed && notes[1].body.starts_with("Failed with exit 4 after 1.1"), "{}", notes[1].body);
 }
@@ -389,7 +389,7 @@ fn ending_an_ssh_session_is_not_announced() {
     shell.run("exit", 3);
     let notes = shell.notes.lock().unwrap();
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert_eq!(notes[0].title, "sleep 1.1");
+    assert_eq!(notes[0].title, "sleep");
 }
 
 fn zsh_path() -> &'static str {

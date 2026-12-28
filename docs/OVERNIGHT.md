@@ -65,11 +65,7 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 7. Features: done, see below. Maybe later: Option+click moves the cursor on the prompt line;
    a light/dark theme pair.
 
-8. **Last rounds**, then stop:
-   - From the final review, to fix: starting with DIR or --launch must not touch the saved
-     session; a shell that dies at once must not empty it; notifications show program and
-     subcommand only, as arguments can hold secrets; other shortcuts disarm "close again";
-     the search rescan thread holds a Weak window; README: `ssh -G` runs `Match exec` twice.
+8. Last rounds: done. Nothing left that is worth building before the Mac has been tried.
 
 ## Done
 
@@ -102,6 +98,9 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 - Start-up: Kubbur's part of zsh's start went from 8.5 to 3.7 ms (a `grep` per key binding), and
   the first shell starts while the GPU and fonts load (60 ms sooner here with a slow .zshrc).
   bench.sh now measures the window in 20 ms steps: about 85 ms warm.
+- Final review fixes: a start with DIR or --launch, or a shell that dies at once, no longer
+  touches the saved tabs; notifications show program and subcommand only; other shortcuts
+  take back "close again".
 
 ## Tried and dropped
 
@@ -137,3 +136,4 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 - Cmd+, opens ~/.config/kubbur/config.toml in the default text editor; with the file gone it is created from the defaults first, and an existing one is never touched.
 - Option+forward-delete (fn+Option+Backspace) deletes the word after the cursor in zsh.
 - Cmd+Shift+W with three tabs closes all; with a command running in any of them it asks once ("Close again"), then ends them. Cmd+Shift+T brings the tabs back one by one.
+- Reorder tabs by dragging within one tab bar, Cmd+Q at once, start again: is the new order kept? (Saving relies on a focus event that may not come.)
