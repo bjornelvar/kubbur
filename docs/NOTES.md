@@ -56,6 +56,7 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 - Move a window to a display with another scale: `stty size` fine and `printf '\e[14t'` (pixel size) follows.
 - Cmd+Q with several tabs and windows: the saved session keeps all of them (saving stops at the first window the system closes).
 - Copy and paste in a Mac build now use NSPasteboard instead of arboard: copy with Cmd+C (a block and a selection), paste with Cmd+V (including text with á, þ, emoji and a multi-line paste), and OSC 52 (`printf '\e]52;c;%s\a' "$(printf hi | base64)"` then Cmd+V elsewhere). Empty or non-text clipboard: Cmd+V does nothing.
+- OSC 52 only counts from the tab in use: `sleep 3; printf '\e]52;c;%s\a' "$(printf hidden | base64)"`, go to another tab before it ends, Cmd+V there: still what you copied before.
 - Everything still starts and draws after the objc2 features were trimmed (only `NSView`, `NSWindow`, `NSGraphics`, `NSPasteboard` and the like are on now): tabs, Cmd+T, notifications.
 - Cmd+Enter on a selected block (click or Cmd+Up) puts its command on the prompt, after what you typed; a multi-line command stays one paste and is not run. Nothing while a command runs or in `vim`.
 - Shift+PageUp/PageDown scroll a screen, Cmd+Home/End go to the top and bottom, a selected block stays selected. In `vim` and `less` Shift+PageUp still reaches the program.

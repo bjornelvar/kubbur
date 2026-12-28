@@ -277,7 +277,8 @@ impl Tab {
         match event {
             TermEvent::Title(title) => self.program_title = Some(title),
             TermEvent::ResetTitle => self.program_title = None,
-            TermEvent::ClipboardStore(_, text) => return Some(Action::Copy(text)),
+            // Only from the tab being used: one in the background could swap what is about to be pasted.
+            TermEvent::ClipboardStore(_, text) if self.focused => return Some(Action::Copy(text)),
             TermEvent::ColorRequest(index, reply) => {
                 let set = self.session.state.lock().term.colors()[index];
                 let [r, g, b] = set.map(from_vte).unwrap_or_else(|| indexed(theme, index));
