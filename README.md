@@ -132,3 +132,8 @@ folder, which is deleted once the shell has read it, and starts your login shell
     docker compose run --rm dev scripts/shot.sh SCENARIO                     # drive and screenshot
 
 The container runs a Linux build. It has no native tabs; each tab is a window.
+
+## License
+
+MIT, see [LICENSE](LICENSE). JetBrains Mono, which comes along, is under the
+[Open Font License](assets/fonts/OFL.txt).
