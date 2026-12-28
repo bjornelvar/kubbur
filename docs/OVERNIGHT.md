@@ -163,6 +163,8 @@ panics on a wrong one. For the release profile: `CARGO_PROFILE_RELEASE_DEBUG_ASS
 - A second window (Cmd+N) and a dragged-out tab: both draw, each at its own size.
 - Moving a window to a display with another scale (Retina and an external one): text is sharp
   on both straight away.
+- Start with several restored tabs, with output in the hidden ones (`while sleep 0.1; do date; done`,
+  then another tab): typing must not stall. This was the reviewer's main worry.
 - A hidden window: Cmd+H, minimize, cover with another window, another Space. The terminal stays
   responsive (no one-second stalls), and draws again at once when shown.
 - Long output (`seq 1 2000000`, `cat` of a big file): smooth, no stutter or missing frames.

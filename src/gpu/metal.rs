@@ -40,6 +40,9 @@ const QUADS: usize = 8192;
 /// What `nextDrawable` gives up after one second with nothing to show; this many times in a
 /// row and we stop asking until something else asks for a redraw.
 const MISSES: u8 = 3;
+/// Frames drawn for a window not seen visible yet. One that is just being shown needs its
+/// first; a tab restored behind another may never be visible, and would stall as above.
+const BLIND: u8 = 2;
 
 struct Slot {
     buffer: Buffer,
@@ -55,8 +58,10 @@ pub struct Target {
     height: u32,
     /// What the layer was last set to: pixels, then size in points and scale of the view's layer.
     applied: Option<[f64; 5]>,
-    /// Drawables of a window that never was visible come at once; only after that can they stall.
-    was_visible: bool,
+    /// The window has been visible.
+    seen: bool,
+    /// Frames drawn before that.
+    blind: u8,
     misses: u8,
 }
 
@@ -146,7 +151,8 @@ impl Gpu {
             width: size.width.max(1),
             height: size.height.max(1),
             applied: None,
-            was_visible: false,
+            seen: false,
+            blind: 0,
             misses: 0,
         })
     }
@@ -198,12 +204,20 @@ impl Gpu {
 
     fn frame(&mut self, target: &mut Target, window: &Window, quads: &[Quad], background: Rgb) -> bool {
         // A hidden window's drawables can stall for a second each. Nothing to see: the window
-        // asks for a redraw when it is visible again.
+        // asks for a redraw when it becomes visible.
         if let Some(ns_window) = target.view.window() {
             if ns_window.occlusionState().contains(NSWindowOcclusionState::Visible) {
-                target.was_visible = true;
-            } else if target.was_visible {
+                target.seen = true;
+            } else if target.seen || target.blind >= BLIND {
                 return true;
+            } else {
+                target.blind += 1;
+            }
+        }
+        // A finished frame may still hold its drawable, and there are only two: let go first.
+        for slot in &mut self.slots {
+            if slot.last.as_ref().is_some_and(|last| finished(last)) {
+                slot.last = None;
             }
         }
         target.sync();
@@ -222,9 +236,7 @@ impl Gpu {
         // The buffer is free once the frame that last read it is done.
         let slot = &mut self.slots[self.next];
         self.next = (self.next + 1) % SLOTS;
-        if let Some(last) = slot.last.take()
-            && last.status() != MTLCommandBufferStatus::Completed
-        {
+        if let Some(last) = slot.last.take() {
             last.waitUntilCompleted();
         }
         let bytes = size_of_val(quads);
@@ -314,6 +326,15 @@ impl Target {
         self.layer.setDrawableSize(CGSize::new(self.width as f64, self.height as f64));
         CATransaction::commit();
     }
+}
+
+fn finished(commands: &ProtocolObject<dyn MTLCommandBuffer>) -> bool {
+    if commands.status() == MTLCommandBufferStatus::Error {
+        let reason = commands.error().map(|e| e.localizedDescription().to_string());
+        log::error!("the GPU could not draw a frame: {}", reason.unwrap_or_default());
+        return true;
+    }
+    commands.status() == MTLCommandBufferStatus::Completed
 }
 
 /// The GPU that wgpu took for LowPower: the integrated one if there are two, else the default.
