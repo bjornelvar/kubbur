@@ -17,7 +17,7 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{self, Term, TermMode};
-use alacritty_terminal::tty::{self, Pty};
+use alacritty_terminal::tty::{self, EventedPty, Pty};
 use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor};
 
 use crate::blocks::{self, Blocks};
@@ -474,8 +474,27 @@ impl Drop for Session {
                 }
             }
         }
+        let Some(mut pty) = pty else { return };
         // Dropping the PTY hangs up the shell and waits for it; don't make the UI wait too.
-        std::thread::spawn(move || drop(pty));
+        std::thread::spawn(move || {
+            // A Mac does not let a program end while something it printed is unread, and nobody
+            // reads any more: throw it away until the shell is gone.
+            unsafe { libc::kill(pty.child().id() as i32, libc::SIGHUP) };
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while pty.next_child_event().is_none() {
+                if Instant::now() > deadline {
+                    // It ignores the signal. With something else in its place the terminal closes.
+                    // Not sooner: macOS once hung opening a terminal while others closed this way.
+                    if let Ok(null) = File::open("/dev/null") {
+                        unsafe { libc::dup2(null.as_raw_fd(), pty.file().as_raw_fd()) };
+                    }
+                    break;
+                }
+                unsafe { libc::tcflush(pty.file().as_raw_fd(), libc::TCIOFLUSH) };
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            drop(pty);
+        });
     }
 }
 

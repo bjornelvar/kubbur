@@ -831,6 +831,31 @@ fn closed_sessions_leave_no_threads_or_descriptors() {
 }
 
 // Copying text that ends on the oldest line of the scrollback, when a wide character did not
+// Closing a tab must end its shell also in the middle of output, which a Mac holds a program
+// back for until it is read, and when the shell ignores the signal.
+#[test]
+fn closing_a_tab_ends_its_shell() {
+    let within = |done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    };
+    for script in ["exec yes ready", "trap '' HUP; echo ready; cat"] {
+        let mut config = Config::default();
+        config.shell.integration = false;
+        config.shell.program = "/bin/sh".into();
+        config.shell.args = vec!["-c".into(), script.into()];
+        let spawn = Spawn { size: SIZE, cell: (8, 16), dir: None, run: Vec::new() };
+        let session = Session::spawn(&config, spawn, |_| {}).unwrap();
+        assert!(within(&|| screen(&session.state.lock()).contains("ready")));
+        let shell = session.pty.as_ref().unwrap().child().id() as i32;
+        drop(session);
+        assert!(within(&|| unsafe { libc::kill(shell, 0) } != 0), "still there: {script}");
+    }
+}
+
 // fit at the end of that line, makes alacritty_terminal look at the line before it.
 #[test]
 fn copying_the_oldest_line_cannot_look_before_it() {
