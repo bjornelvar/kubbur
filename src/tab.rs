@@ -23,7 +23,7 @@ use crate::config::{self, Config, Rgb, Theme};
 use crate::keys;
 use crate::notify::{self, Note};
 use crate::render::{Face, Frame, Metrics, Renderer, Target};
-use crate::search::Search;
+use crate::search::{Match, Search};
 use crate::session::{Listener, Session, Size, State};
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -115,9 +115,21 @@ pub struct Tab {
     pub opened: Instant,
 }
 
+/// The least a shell is ever told. zsh 5.9 aborts when it gets a terminal of 2 by 2, which
+/// is what a window dragged down to a sliver would give it.
+pub const MIN_COLUMNS: usize = 4;
+pub const MIN_ROWS: usize = 3;
+
+/// How many cells of `cell` pixels fit in `px` between two paddings, but never fewer than `min`.
+fn cells(px: u32, cell: f32, padding: f32, min: usize) -> usize {
+    ((px as f32 - 2.0 * padding) / cell).floor().max(min as f32) as usize
+}
+
 pub fn grid_size(window: PhysicalSize<u32>, m: &Metrics, padding: f32) -> Size {
-    let fit = |px: u32, cell: f32| ((px as f32 - 2.0 * padding) / cell).floor().max(2.0) as usize;
-    Size { columns: fit(window.width, m.cell_width), rows: fit(window.height, m.cell_height) }
+    Size {
+        columns: cells(window.width, m.cell_width, padding, MIN_COLUMNS),
+        rows: cells(window.height, m.cell_height, padding, MIN_ROWS),
+    }
 }
 
 pub fn padding(config: &Config, window: &Window) -> f32 {
@@ -852,12 +864,11 @@ impl Tab {
     }
 
     pub fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
-        self.mouse.scroll += match delta {
+        let delta = match delta {
             MouseScrollDelta::LineDelta(_, y) => y as f64 * 3.0,
             MouseScrollDelta::PixelDelta(p) => p.y / self.metrics.cell_height as f64,
         };
-        let lines = self.mouse.scroll.trunc() as i32;
-        self.mouse.scroll -= lines as f64;
+        let lines = wheel_lines(&mut self.mouse.scroll, delta);
         if lines == 0 {
             return;
         }
@@ -1016,8 +1027,7 @@ impl Tab {
             let (first, last) = (Line(-offset), Line(rows as i32 - 1 - offset));
             for (hit, current) in search.visible(grid.history_size(), first, last) {
                 for l in hit.start.line.0.max(first.0)..=hit.end.line.0.min(last.0) {
-                    let from = if l == hit.start.line.0 { hit.start.column.0 } else { 0 };
-                    let to = if l == hit.end.line.0 { hit.end.column.0 } else { columns - 1 };
+                    let (from, to) = hit_columns(&hit, l, columns);
                     hits.push(((l + offset) as usize, from, to, current));
                 }
             }
@@ -1283,6 +1293,27 @@ fn listed<'a>(names: &'a [String], hosts: &'a [String], query: &str) -> impl Ite
     matching(names, query).map(|n| (n, false)).chain(matching(hosts, query).map(|h| (h, true)))
 }
 
+/// First and last column of a match on one of its lines. The grid may have been resized
+/// since the scan (the rescan can wait up to 250 ms), so the columns are kept inside it.
+fn hit_columns(hit: &Match, line: i32, columns: usize) -> (usize, usize) {
+    let last = columns - 1;
+    let from = if line == hit.start.line.0 { hit.start.column.0 } else { 0 };
+    let to = if line == hit.end.line.0 { hit.end.column.0 } else { last };
+    (from.min(last), to.min(last))
+}
+
+/// Whole lines to scroll for a wheel delta, keeping the fraction in `rest`. A delta that is
+/// not a number counts for nothing (it would poison `rest` for good), and one event never
+/// scrolls more than 1000 lines, which is also how often a program is sent a wheel report.
+fn wheel_lines(rest: &mut f64, delta: f64) -> i32 {
+    if delta.is_finite() {
+        *rest += delta;
+    }
+    let lines = rest.trunc().clamp(-1000.0, 1000.0);
+    *rest = rest.fract();
+    lines as i32
+}
+
 fn button_code(button: MouseButton) -> u8 {
     match button {
         MouseButton::Middle => 1,
@@ -1501,6 +1532,41 @@ mod tests {
         assert!(key(NamedKey::Home, shift, false).is_none());
         assert!(key(NamedKey::PageUp, shift, true).is_none());
         assert!(key(NamedKey::End, cmd, true).is_none());
+    }
+
+    #[test]
+    fn wheel_deltas_that_are_not_numbers_do_no_harm() {
+        let mut rest = 0.0;
+        assert_eq!(wheel_lines(&mut rest, 1.5), 1);
+        assert_eq!(wheel_lines(&mut rest, 0.5), 1);
+        assert_eq!(wheel_lines(&mut rest, -2.25), -2);
+        assert_eq!(wheel_lines(&mut rest, f64::NAN), 0);
+        assert_eq!(wheel_lines(&mut rest, 3.0), 2);
+        assert_eq!(wheel_lines(&mut rest, f64::INFINITY), 0);
+        assert_eq!(wheel_lines(&mut rest, 1e300), 1000);
+        assert_eq!(wheel_lines(&mut rest, -1e300), -1000);
+        assert_eq!(wheel_lines(&mut rest, 1.0), 1);
+    }
+
+    #[test]
+    fn a_stale_match_stays_inside_a_narrower_grid() {
+        let at = |line, column| Point::new(Line(line), Column(column));
+        // Found when the grid was 120 wide, drawn after it shrank to 40.
+        let wrapped = Match { start: at(3, 100), end: at(4, 5) };
+        assert_eq!(hit_columns(&wrapped, 3, 40), (39, 39));
+        assert_eq!(hit_columns(&wrapped, 4, 40), (0, 5));
+        let one_line = Match { start: at(3, 60), end: at(3, 70) };
+        assert_eq!(hit_columns(&one_line, 3, 40), (39, 39));
+        assert_eq!(hit_columns(&one_line, 3, 80), (60, 70));
+    }
+
+    #[test]
+    fn a_sliver_of_a_window_still_gets_a_usable_grid() {
+        assert_eq!(cells(20, 8.0, 10.0, MIN_COLUMNS), MIN_COLUMNS);
+        assert_eq!(cells(0, 8.0, 10.0, MIN_ROWS), MIN_ROWS);
+        assert_eq!(cells(100, 8.0, 65535.0, MIN_ROWS), MIN_ROWS);
+        assert_eq!(cells(1010, 8.0, 5.0, MIN_COLUMNS), 125);
+        assert_eq!((MIN_COLUMNS, MIN_ROWS), (4, 3));
     }
 
     #[test]

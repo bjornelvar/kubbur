@@ -96,6 +96,8 @@ impl Frame {
 pub struct Target {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /// Frames in a row that could not be shown.
+    failures: u32,
 }
 
 pub struct Renderer {
@@ -111,6 +113,8 @@ pub struct Renderer {
     atlas: wgpu::Texture,
     atlas_size: u32,
     max_atlas: u32,
+    /// Configuring a surface larger than this is a fatal wgpu error.
+    max_surface: u32,
     shelf: Shelf,
     atlas_full: bool,
     glyphs: HashMap<(char, FontKey, Size), Option<Glyph>>,
@@ -190,7 +194,8 @@ impl Renderer {
         });
         let bind_group = make_bind_group(&device, &pipeline, &screen, &atlas);
 
-        let max_atlas = MAX_ATLAS.min(device.limits().max_texture_dimension_2d).max(ATLAS);
+        let max_surface = device.limits().max_texture_dimension_2d;
+        let max_atlas = MAX_ATLAS.min(max_surface).max(ATLAS);
         let renderer = Self {
             instance,
             adapter,
@@ -204,6 +209,7 @@ impl Renderer {
             atlas,
             atlas_size: ATLAS,
             max_atlas,
+            max_surface,
             shelf: Shelf { x: 0, y: 0, height: 0 },
             atlas_full: false,
             glyphs: HashMap::new(),
@@ -222,21 +228,27 @@ impl Renderer {
 
     fn target(&self, surface: wgpu::Surface<'static>, window: &Window) -> Target {
         let size = window.inner_size();
+        let (width, height) = surface_extent(size.width, size.height, self.max_surface);
         let mut config = surface
-            .get_default_config(&self.adapter, size.width.max(1), size.height.max(1))
+            .get_default_config(&self.adapter, width, height)
             .expect("every window uses the same GPU");
         config.format = self.format;
         config.view_formats = vec![];
         config.present_mode = wgpu::PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 1;
         surface.configure(&self.device, &config);
-        Target { surface, config }
+        Target { surface, config, failures: 0 }
     }
 
     pub fn resize(&self, target: &mut Target, width: u32, height: u32) {
-        target.config.width = width.max(1);
-        target.config.height = height.max(1);
+        (target.config.width, target.config.height) = surface_extent(width, height, self.max_surface);
+        target.failures = 0;
         target.surface.configure(&self.device, &target.config);
+    }
+
+    /// The largest width or height a window can be drawn at.
+    pub fn max_surface(&self) -> u32 {
+        self.max_surface
     }
 
     pub fn set_font(&mut self, font: Font) {
@@ -432,20 +444,20 @@ impl Renderer {
                 // The texture must be gone before the surface can be configured again.
                 drop(texture);
                 target.surface.configure(&self.device, &target.config);
-                return false;
+                return !retry(&mut target.failures);
             },
             Current::Outdated => {
                 target.surface.configure(&self.device, &target.config);
-                return false;
+                return !retry(&mut target.failures);
             },
             Current::Lost => {
                 if let Ok(surface) = self.instance.create_surface(window.clone()) {
                     surface.configure(&self.device, &target.config);
                     target.surface = surface;
                 }
-                return false;
+                return !retry(&mut target.failures);
             },
-            Current::Timeout => return false,
+            Current::Timeout => return !retry(&mut target.failures),
             // Nothing to see; the window asks for a redraw when it is visible again.
             Current::Occluded => return true,
             Current::Validation => {
@@ -453,6 +465,7 @@ impl Renderer {
                 return true;
             },
         };
+        target.failures = 0;
 
         if frame.quads.len() as u64 * size_of::<Quad>() as u64 > self.vertices.size() {
             self.vertices = vertex_buffer(&self.device, frame.quads.len().next_power_of_two());
@@ -535,6 +548,21 @@ fn vertex_buffer(device: &wgpu::Device, quads: usize) -> wgpu::Buffer {
     })
 }
 
+/// How many times in a row a frame is tried again at once before waiting for the next event.
+const MAX_RETRIES: u32 = 8;
+
+/// Whether a frame that could not be shown should be tried again now. A surface that stays
+/// unusable (a window beyond what the GPU takes, say) must not turn into a busy loop.
+fn retry(failures: &mut u32) -> bool {
+    *failures += 1;
+    *failures <= MAX_RETRIES
+}
+
+/// The size to configure a surface with: not empty, and not beyond what the GPU can make.
+fn surface_extent(width: u32, height: u32, max: u32) -> (u32, u32) {
+    (width.clamp(1, max), height.clamp(1, max))
+}
+
 /// Masks go into the alpha channel; colour glyphs are already premultiplied.
 fn rgba(image: &RasterizedGlyph) -> (Vec<u8>, bool) {
     match &image.buffer {
@@ -582,4 +610,23 @@ fn block_element(frame: &mut Frame, m: &Metrics, x: f32, y: f32, c: char, color:
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_surface_that_stays_broken_is_not_retried_for_ever() {
+        let mut failures = 0;
+        assert_eq!((0..100).take_while(|_| retry(&mut failures)).count(), MAX_RETRIES as usize);
+    }
+
+    #[test]
+    fn surface_stays_within_the_gpu_limit() {
+        assert_eq!(surface_extent(8820, 5012, 8192), (8192, 5012));
+        assert_eq!(surface_extent(100, 20000, 8192), (100, 8192));
+        assert_eq!(surface_extent(0, 0, 8192), (1, 1));
+        assert_eq!(surface_extent(800, 600, 8192), (800, 600));
+    }
 }

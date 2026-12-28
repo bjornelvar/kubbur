@@ -114,7 +114,10 @@ impl App {
         // The first window waits a while for the GPU and the fonts. The shell does not need
         // either to start, so it starts now at the configured size and is resized once the
         // cell size is known.
-        let guess = Size { columns: config.window.columns.max(2) as usize, rows: config.window.rows.max(2) as usize };
+        let guess = Size {
+            columns: (config.window.columns as usize).max(tab::MIN_COLUMNS),
+            rows: (config.window.rows as usize).max(tab::MIN_ROWS),
+        };
         let early = (self.renderer.is_none() && open.beside.is_none())
             .then(|| start_shell(config, &self.proxy, &window, Spawn { size: guess, cell: (0, 0), dir: open.dir.clone(), run: open.run.clone() }))
             .transpose()?;
@@ -147,6 +150,9 @@ impl App {
                 (config.window.rows as f32 * metrics.cell_height + 2.0 * padding) as u32,
             ),
         };
+        // A window the GPU cannot draw would only be a busy loop of failed frames.
+        let limit = gpu.max_surface();
+        let wanted = PhysicalSize::new(wanted.width.min(limit), wanted.height.min(limit));
         let actual = window.request_inner_size(wanted).unwrap_or(wanted);
         let size = tab::grid_size(actual, &metrics, padding);
 
