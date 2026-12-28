@@ -29,6 +29,8 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 
 ## Tried and dropped
 
+- Joining the 1 KB reads a Mac terminal gives into bigger ones: 2 to 3% slower (17 MB in 130 ms, not 126).
+- Asking before a paste of several lines where there is no bracketed paste: in the way of `cat > file`.
 - Dropping alacritty_terminal's serde feature, bytemuck's derive, memchr, base64, unicode-width:
   other crates pull them in anyway.
 - Speed: remembering that no row carries a block tag, to skip searching the scrollback every
@@ -56,15 +58,13 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 - Move a window to a display with another scale: `stty size` fine and `printf '\e[14t'` (pixel size) follows.
 - Cmd+Q with several tabs and windows: the saved session keeps all of them (saving stops at the first window the system closes).
 - Copy and paste in a Mac build now use NSPasteboard instead of arboard: copy with Cmd+C (a block and a selection), paste with Cmd+V (including text with á, þ, emoji and a multi-line paste), and OSC 52 (`printf '\e]52;c;%s\a' "$(printf hi | base64)"` then Cmd+V elsewhere). Empty or non-text clipboard: Cmd+V does nothing.
-- Cmd+C on a selected block gives the command, then its output; on a selection just that text. After `ls` neither has icons in it.
 - OSC 52 only counts from the tab in use: `sleep 3; printf '\e]52;c;%s\a' "$(printf hidden | base64)"`, go to another tab before it ends, Cmd+V there: still what you copied before.
 - The app is signed with the hardened runtime: it starts and draws, and `osascript -e 'tell application "Finder" to get name of home'` in a tab works or asks first. If it is refused, the app needs the apple-events entitlement.
-- Everything still starts and draws after the objc2 features were trimmed (only `NSView`, `NSWindow`, `NSGraphics`, `NSPasteboard` and the like are on now): tabs, Cmd+T, notifications.
 - Cmd+Enter on a selected block (click or Cmd+Up) puts its command on the prompt, after what you typed; a multi-line command stays one paste and is not run. Nothing while a command runs or in `vim`.
 - Shift+PageUp/PageDown scroll a screen, Cmd+Home/End go to the top and bottom, a selected block stays selected. In `vim` and `less` Shift+PageUp still reaches the program.
 - Option+Right takes one word of the grey suggestion, also with `option_as_alt = "none"` (it sends ESC f); with no suggestion it moves a word. Try a path with your own WORDCHARS.
 - Cmd+P lists `Host` names from ~/.ssh/config after the launch configs; choosing one opens a tab titled `ssh HOST` with blocks working. Add a host while Kubbur runs: it shows at the next Cmd+P.
-- Cmd+Shift+T after Cmd+W, the close button and `exit`: the tab comes back in the same window, same folder and fixed title. After Cmd+Q and a restart it does not (the list is not saved).
+- Cmd+Shift+T after the close button and `exit` (Cmd+W is confirmed): the tab comes back in the same window, same folder and fixed title. After Cmd+Q and a restart it does not (the list is not saved).
 - Window menu (after winit's own): Minimize (Cmd+M), Zoom, Enter Full Screen (Ctrl+Cmd+F) work; AppKit adds the window list and its tab items once, none doubled. Ctrl+Tab and Cmd+Shift+[ ] still switch tabs; Cmd+` still cycles windows.
 - Cmd+, opens ~/.config/kubbur/config.toml in the default text editor; with the file gone it is created from the defaults first, and an existing one is never touched.
 - Option+forward-delete (fn+Option+Backspace) deletes the word after the cursor in zsh.
@@ -77,7 +77,6 @@ There is no wgpu in the Mac build; `src/gpu/metal.rs` draws with Metal directly.
 build once (`cargo run`): objc2 then checks every message signature against the runtime and
 panics on a wrong one. For the release profile: `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo run --release`.
 
-- No panic or error on stderr. (That it starts and draws is confirmed, 0.3.0 build 35.)
 - Text sharpness and colours: glyph edges, bold, grey text, the cursor, selection and block
   highlights. To compare, build commit 4cce59b, the last one with wgpu.
 - Emoji and other colour glyphs; box drawing and block elements (`printf '\u2580\u2584\u2588\u2591\u2592\u2593\n'`).
@@ -86,8 +85,6 @@ panics on a wrong one. For the release profile: `CARGO_PROFILE_RELEASE_DEBUG_ASS
 - A second window (Cmd+N) and a dragged-out tab: both draw, each at its own size.
 - Moving a window to a display with another scale (Retina and an external one): text is sharp
   on both straight away.
-- Start with several restored tabs, with output in the hidden ones (`while sleep 0.1; do date; done`,
-  then another tab): typing must not stall. This was the reviewer's main worry.
 - A hidden window: Cmd+H, minimize, cover with another window, another Space. The terminal stays
   responsive (no one-second stalls), and draws again at once when shown.
 - Long output (`seq 1 2000000`, `cat` of a big file): smooth, no stutter or missing frames.

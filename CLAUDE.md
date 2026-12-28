@@ -7,27 +7,19 @@ lookup; no chat, nothing more of it. README.md lists the features, keys and layo
 ## Where things stand (2026-12-28)
 
 - Everything is on `main`. `overnight` and `metal` are merged into it and can be deleted.
-- Written on a Raspberry Pi, where the Mac code could only be type-checked. The user has run
-  0.3.0 build 35 on the Mac: it starts and Metal draws. Little else is confirmed there.
-- So the job on the Mac is to run it for real. `docs/NOTES.md` has the list, "Try on the Mac";
-  delete a line once it is confirmed. It also says what was tried and dropped, and why.
+- Written on a Raspberry Pi. On the Mac, 0.4.0 passes all tests and lint, and a debug build (where
+  objc2 checks every message signature) has been driven through tabs, windows, search, zoom, ask,
+  copy, quit and restore without a complaint. Notifications need the installed app and have not.
+- The Linux build has not been checked since 0.3.0: that needs Docker.
+- `docs/NOTES.md` has what is left to confirm, "Try on the Mac"; delete a line once it is. It also
+  says what was tried and dropped, and why.
 
-Do these first:
+What is left:
 
-1. `cargo test` and `cargo clippy --all-targets -- -D warnings` natively, which has never been
-   done. Some failures will probably be the tests' fault: the ssh ones use `/bin/bash`, which is
-   3.2 on a Mac and has no blocks (they need 4.4), and one sets `C.UTF-8`. The leak test counts
-   in `/proc`, so on a Mac it passes without checking anything. Fix or skip those for the Mac
-   without weakening them on Linux.
-2. `cargo run` once: a debug build makes objc2 check every message signature, and panics on a
-   wrong one. `src/gpu/metal.rs` and `src/mac.rs` have never been through that as far as we know.
-3. The open question: `ls` gives the user one long list instead of columns. On Linux it makes
-   columns that follow the width. Suspects: the Mac's `ls` makes every column as wide as the
-   longest name, or an alias. In Kubbur, in such a folder: `type ls; stty size;
-   ls | awk '{print length}' | sort -n | tail -1`. A wrong width is our bug. If it is a long
-   name, a small `ls` function for `.zshrc` was offered, not agreed.
-4. The rest of the list. Most at risk: hidden tabs with output while typing in another (no
-   one-second stalls), notifications from an ad-hoc signed app, copy and paste, the Option key
+1. The ssh tests with bash skip themselves on a Mac, which has bash 3.2. `brew install bash` runs them.
+2. The user's `ls` is an alias for `eza --icons=auto`; its icons need a Nerd Font to show. The copy
+   leaves them out.
+3. The rest of the list. Most at risk: notifications from an ad-hoc signed app, the Option key
    and dead keys on an Icelandic layout, saved tabs after Cmd+Q and after dragging a tab out.
 
 ## Working on the Mac
