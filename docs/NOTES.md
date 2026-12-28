@@ -19,14 +19,11 @@ only the one-line Cmd+I lookup; nothing more of it.
 
 Measured on the Pi with software rendering, so only for comparison: window after about
 85 ms, idle CPU 0, memory 107 MB at start and 135 MB after output, `cat` of 14 MB in
-2.3 to 2.5 s, 115 crates in the Mac build (77 on branch `metal`).
+2.3 to 2.5 s, 77 crates in the Mac build.
 
-## Undecided
+## Known limits
 
-- The Metal renderer on branch `metal` has never run. Merge it only after the list at
-  the end of this file has been tried.
-
-Known limits: a click in a typed line that has tabs in it (from a paste) lands a few characters
+A click in a typed line that has tabs in it (from a paste) lands a few characters
 off, and lines above a `for>` or `quote>` prompt cannot be reached. With the scrollback full and
 output pouring in, search highlights can be a few lines off for up to 250 ms.
 
@@ -48,7 +45,6 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
   too: `printf '\e[1mbold \e[0;3mitalic \e[1;3mboth\e[0m\n'`. Under `cargo run` it is Menlo unless installed.
 - A click in the line you are typing moves the cursor; with a grey suggestion showing, a click
   on it must not accept it. Dragging still selects.
-
 - Cmd+F: á, þ and ö typed into the search bar.
 - `sleep 11` in one tab, switch to another app: a notification should appear. macOS asks
   for permission the first time. An ad-hoc signed app might be refused; the title mark
@@ -72,15 +68,15 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 - Cmd+Shift+W with three tabs closes all; with a command running in any of them it asks once ("Close again"), then ends them. Cmd+Shift+T brings the tabs back one by one.
 - Reorder tabs by dragging within one tab bar, Cmd+Q at once, start again: is the new order kept? (Saving relies on a focus event that may not come.)
 
-## Try on the Mac (branch metal)
+## Try on the Mac: Metal
 
-wgpu is gone from the Mac build; `src/gpu/metal.rs` draws with Metal directly. Run a debug
+There is no wgpu in the Mac build; `src/gpu/metal.rs` draws with Metal directly. Run a debug
 build once (`cargo run`): objc2 then checks every message signature against the runtime and
 panics on a wrong one. For the release profile: `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo run --release`.
 
-- Starts: a window with the prompt, no panic or error on stderr.
-- Text sharpness and colours next to the other branch (same theme, same display): glyph edges,
-  bold, grey text, the cursor, selection and block highlights should look identical.
+- No panic or error on stderr. (That it starts and draws is confirmed, 0.3.0 build 35.)
+- Text sharpness and colours: glyph edges, bold, grey text, the cursor, selection and block
+  highlights. To compare, build commit 4cce59b, the last one with wgpu.
 - Emoji and other colour glyphs; box drawing and block elements (`printf '\u2580\u2584\u2588\u2591\u2592\u2593\n'`).
 - Resizing by dragging an edge, fast and slow: no stretched text, no flicker, no black strips;
   also zooming (Cmd+- and Cmd+=) and full screen in and out.
@@ -93,4 +89,4 @@ panics on a wrong one. For the release profile: `CARGO_PROFILE_RELEASE_DEBUG_ASS
   responsive (no one-second stalls), and draws again at once when shown.
 - Long output (`seq 1 2000000`, `cat` of a big file): smooth, no stutter or missing frames.
 - Memory and CPU in Activity Monitor at start, after long output, after opening and closing several
-  windows, and idle (CPU 0). Compare the memory with the other branch.
+  windows, and idle (CPU 0).
