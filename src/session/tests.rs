@@ -65,7 +65,7 @@ impl Shell {
 /// A state with no shell behind it, and what it would send to one.
 fn bare_state() -> (State, std::sync::mpsc::Receiver<Out>) {
     let (writer, sent) = std::sync::mpsc::channel();
-    let listener = Listener { writer, replies: Arc::new(AtomicUsize::new(0)), notify: Arc::new(|_| {}) };
+    let listener = Listener::new(writer, Arc::new(|_| {}));
     (State::new(SIZE, 100, listener, Vec::new()), sent)
 }
 
@@ -650,9 +650,28 @@ fn queries_that_are_never_read_cannot_fill_memory() {
 }
 
 #[test]
+fn events_the_window_has_no_time_for_cannot_fill_memory() {
+    let (writer, _sent) = std::sync::mpsc::channel();
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let sink = kept.clone();
+    let listener = Listener::new(writer, Arc::new(move |notice| sink.lock().unwrap().push(notice)));
+    let mut state = State::new(SIZE, 100, listener, Vec::new());
+    for _ in 0..10_000 {
+        state.advance(b"\x07\x1b]0;old\x07\x1b]7;file:///tmp\x07\x1b]7;file:///usr\x07\x1b]11;?\x07");
+    }
+    state.advance(b"\x1b]0;new\x07");
+    assert_eq!(kept.lock().unwrap().len(), MAX_WAITING);
+    assert_eq!(state.program_title().as_deref(), Some("new"));
+    // Once the window has caught up they get through again.
+    kept.lock().unwrap().clear();
+    state.advance(b"\x07");
+    assert_eq!(kept.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn answers_from_the_window_count_towards_the_same_cap() {
     let (writer, sent) = std::sync::mpsc::channel();
-    let listener = Listener { writer, replies: Arc::new(AtomicUsize::new(0)), notify: Arc::new(|_| {}) };
+    let listener = Listener::new(writer, Arc::new(|_| {}));
     // What a tab answers to a colour query.
     for _ in 0..100_000 {
         listener.reply("\x1b]11;rgb:1515/1818/1c1c\x07".into());
@@ -783,7 +802,7 @@ fn closed_sessions_leave_no_threads_or_descriptors() {
 #[test]
 fn copying_the_oldest_line_cannot_look_before_it() {
     let (writer, _sent) = std::sync::mpsc::channel();
-    let listener = Listener { writer, replies: Arc::new(AtomicUsize::new(0)), notify: Arc::new(|_| {}) };
+    let listener = Listener::new(writer, Arc::new(|_| {}));
     let mut state = State::new(Size { columns: 4, rows: 3 }, 100, listener, Vec::new());
     state.advance("abc漢x".as_bytes());
     let mut selection = Selection::new(SelectionType::Simple, Point::new(Line(0), Column(0)), Side::Left);

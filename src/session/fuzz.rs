@@ -243,7 +243,7 @@ fn run(seed: u64) {
         rng.next();
     }
     let (writer, sent) = std::sync::mpsc::channel();
-    let listener = Listener { writer, replies: Arc::new(AtomicUsize::new(0)), notify: Arc::new(|_| {}) };
+    let listener = Listener::new(writer, Arc::new(|_| {}));
     let size = Size { columns: [2, 3, 10, 40, 80][rng.below(5)], rows: [2, 3, 6, 24][rng.below(4)] };
     let queued = if rng.below(2) == 0 { vec!["ls".into(), "pwd".into()] } else { Vec::new() };
     let mut state = State::new(size, [0, 1, 20, 200][rng.below(4)], listener, queued);

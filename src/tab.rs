@@ -96,7 +96,6 @@ pub struct Tab {
     fixed_title: Option<String>,
     /// Where the shell was started, until it reports a folder of its own.
     pub start_dir: Option<std::path::PathBuf>,
-    program_title: Option<String>,
     shown_title: String,
     /// "*" or "!" in front of the title while a slow command's end has gone unseen.
     unseen: Option<char>,
@@ -150,7 +149,6 @@ impl Tab {
             frame: Frame::default(),
             fixed_title: title,
             start_dir: None,
-            program_title: None,
             shown_title: String::new(),
             unseen: None,
             mods: ModifiersState::empty(),
@@ -251,7 +249,7 @@ impl Tab {
     fn update_title(&mut self) {
         let title = {
             let state = self.session.state.lock();
-            title(&state, self.fixed_title.as_deref(), self.program_title.as_deref())
+            title(&state, self.fixed_title.as_deref(), state.program_title().as_deref())
         };
         let title = match self.unseen {
             Some(mark) => format!("{mark} {title}"),
@@ -275,8 +273,6 @@ impl Tab {
 
     pub fn term_event(&mut self, event: TermEvent, theme: &Theme) -> Option<Action> {
         match event {
-            TermEvent::Title(title) => self.program_title = Some(title),
-            TermEvent::ResetTitle => self.program_title = None,
             // Only from the tab being used: one in the background could swap what is about to be pasted.
             TermEvent::ClipboardStore(_, text) if self.focused => return Some(Action::Copy(text)),
             TermEvent::ColorRequest(index, reply) => {
@@ -298,7 +294,6 @@ impl Tab {
             },
             _ => {},
         }
-        self.update_title();
         None
     }
 

@@ -6,7 +6,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
@@ -35,8 +35,21 @@ pub enum Notice {
     /// A command that ran long enough to announce has ended.
     Finished(Note),
     /// The shell moved to another folder.
-    Cwd,
-    Term(Event),
+    Cwd(#[allow(dead_code)] Waiting),
+    Term(Event, #[allow(dead_code)] Waiting),
+}
+
+/// Events the window has not got to yet. A program can print them faster than any window can
+/// act on them; more than this and further ones are dropped, or they would fill the memory.
+const MAX_WAITING: usize = 1000;
+
+/// Goes along with such an event and counts it off when that has been dealt with.
+pub struct Waiting(Arc<AtomicUsize>);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 pub type NotifyFn = dyn Fn(Notice) + Send + Sync;
@@ -57,10 +70,24 @@ pub struct Listener {
     writer: Sender<Out>,
     /// Bytes of replies sent and not yet written.
     replies: Arc<AtomicUsize>,
+    waiting: Arc<AtomicUsize>,
+    /// The title the program set last. Only that one matters, so it is not sent as an event.
+    title: Arc<Mutex<Option<String>>>,
     notify: Arc<NotifyFn>,
 }
 
 impl Listener {
+    fn new(writer: Sender<Out>, notify: Arc<NotifyFn>) -> Self {
+        Self { writer, replies: Arc::default(), waiting: Arc::default(), title: Arc::default(), notify }
+    }
+
+    fn tell(&self, notice: impl FnOnce(Waiting) -> Notice) {
+        if self.waiting.load(Ordering::Relaxed) < MAX_WAITING {
+            self.waiting.fetch_add(1, Ordering::Relaxed);
+            (self.notify)(notice(Waiting(self.waiting.clone())));
+        }
+    }
+
     /// Answers a program's query. Never blocks: the reader thread calls this too.
     fn reply(&self, text: String) {
         if self.replies.load(Ordering::Relaxed) < MAX_QUEUED_REPLIES {
@@ -74,12 +101,11 @@ impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         match event {
             Event::PtyWrite(text) => self.reply(text),
-            Event::Title(_)
-            | Event::ResetTitle
-            | Event::ClipboardStore(..)
-            | Event::ColorRequest(..)
-            | Event::TextAreaSizeRequest(_)
-            | Event::Bell => (self.notify)(Notice::Term(event)),
+            Event::Title(title) => *self.title.lock().unwrap() = Some(title),
+            Event::ResetTitle => *self.title.lock().unwrap() = None,
+            Event::ClipboardStore(..) | Event::ColorRequest(..) | Event::TextAreaSizeRequest(_) | Event::Bell => {
+                self.tell(|waiting| Notice::Term(event, waiting));
+            },
             _ => {},
         }
     }
@@ -113,12 +139,11 @@ pub struct State {
     pub changes: u64,
     /// Commands at least this slow are reported with `Notice::Finished`.
     pub notify_after: Option<Duration>,
-    notify: Arc<NotifyFn>,
+    listener: Listener,
     parser: Processor,
     scanner: Scanner,
     /// Launch-config commands, typed one per prompt.
     queued: VecDeque<String>,
-    writer: Sender<Out>,
     drop_history: bool,
     /// Block being typed into, and how often its prompt has been drawn.
     input: (u64, u32),
@@ -126,20 +151,17 @@ pub struct State {
 
 impl State {
     fn new(size: Size, scrollback: usize, listener: Listener, queued: Vec<String>) -> Self {
-        let writer = listener.writer.clone();
-        let notify = listener.notify.clone();
         let config = term::Config { scrolling_history: scrollback, ..Default::default() };
         Self {
-            term: Term::new(config, &size, listener),
+            term: Term::new(config, &size, listener.clone()),
             blocks: Blocks::default(),
             cwd: None,
             changes: 0,
             notify_after: None,
-            notify,
+            listener,
             parser: Processor::new(),
             scanner: Scanner::default(),
             queued: queued.into(),
-            writer,
             drop_history: false,
             input: (0, 0),
         }
@@ -260,7 +282,7 @@ impl State {
                     return;
                 }
                 if let Some(command) = self.queued.pop_front() {
-                    let _ = self.writer.send(Out::Input(format!("{command}\r").into_bytes()));
+                    let _ = self.listener.writer.send(Out::Input(format!("{command}\r").into_bytes()));
                 }
             },
             Mark::CommandStart(command) => {
@@ -276,13 +298,13 @@ impl State {
                 let id = self.blocks.finish_command(exit, source);
                 let note = id.and_then(|id| self.blocks.get(id)).zip(self.notify_after);
                 if let Some(note) = note.and_then(|(block, min)| notify::describe(block, min)) {
-                    (self.notify)(Notice::Finished(note));
+                    (self.listener.notify)(Notice::Finished(note));
                 }
             },
             Mark::Cwd(path) => {
                 if self.cwd.as_ref() != Some(&path) {
                     self.cwd = Some(path);
-                    (self.notify)(Notice::Cwd);
+                    self.listener.tell(Notice::Cwd);
                 }
             },
         }
@@ -320,6 +342,11 @@ impl State {
         }
     }
 
+    /// The title the program in this tab set, if any.
+    pub fn program_title(&self) -> Option<String> {
+        self.listener.title.lock().unwrap().clone()
+    }
+
     pub fn alt_screen(&self) -> bool {
         self.term.mode().contains(TermMode::ALT_SCREEN)
     }
@@ -355,9 +382,9 @@ impl Session {
         set_blocking(pty.file())?;
 
         let (writer, outgoing) = channel::<Out>();
-        let replies = Arc::new(AtomicUsize::new(0));
+        let listener = Listener::new(writer, notify.clone());
         let mut sink = pty.file().try_clone()?;
-        let queued = replies.clone();
+        let queued = listener.replies.clone();
         std::thread::Builder::new().name("pty-write".into()).spawn(move || {
             while let Ok(out) = outgoing.recv() {
                 let bytes = match out {
@@ -373,7 +400,6 @@ impl Session {
             }
         })?;
 
-        let listener = Listener { writer, replies, notify: notify.clone() };
         let mut state = State::new(spawn.size, config.scrollback, listener.clone(), spawn.run);
         state.notify_after = notify::threshold(config);
         let state = Arc::new(FairMutex::new(state));

@@ -421,7 +421,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let failed = self.tabs.get(&id).is_some_and(|tab| tab.opened.elapsed() < Duration::from_secs(2));
                 self.remove(event_loop, id, failed);
             },
-            UserEvent::Session(_, Notice::Cwd) => self.save_session(),
+            UserEvent::Session(_, Notice::Cwd(_)) => self.save_session(),
             UserEvent::Session(id, Notice::Changed) => {
                 if let Some(tab) = self.tabs.get_mut(&id) {
                     tab.session_changed();
@@ -439,7 +439,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             },
-            UserEvent::Session(id, Notice::Term(event)) => {
+            UserEvent::Session(id, Notice::Term(event, _)) => {
                 let action = self.tabs.get_mut(&id).and_then(|tab| tab.term_event(event, &self.theme));
                 if let Some(action) = action {
                     self.act(event_loop, id, action);
