@@ -65,8 +65,11 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 7. Features: done, see below. Maybe later: Option+click moves the cursor on the prompt line;
    a light/dark theme pair.
 
-8. **Last rounds**: fresh review of all code written tonight (git diff main..overnight), fix
-   what is proven; measure and shorten start-up and the time to open a tab. Then stop.
+8. **Last rounds**, then stop:
+   - From the final review, to fix: starting with DIR or --launch must not touch the saved
+     session; a shell that dies at once must not empty it; notifications show program and
+     subcommand only, as arguments can hold secrets; other shortcuts disarm "close again";
+     the search rescan thread holds a Weak window; README: `ssh -G` runs `Match exec` twice.
 
 ## Done
 
@@ -96,6 +99,9 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 - Features: Cmd+Enter reuses a block's command; Shift+PageUp/PageDown and Cmd+Home/End scroll;
   Option+Right takes a word of the suggestion; ssh hosts in Cmd+P; Cmd+Shift+T reopens a tab;
   a Window menu, Cmd+, for the config, Option+Delete, Cmd+Shift+W for the whole window.
+- Start-up: Kubbur's part of zsh's start went from 8.5 to 3.7 ms (a `grep` per key binding), and
+  the first shell starts while the GPU and fonts load (60 ms sooner here with a slow .zshrc).
+  bench.sh now measures the window in 20 ms steps: about 85 ms warm.
 
 ## Tried and dropped
 

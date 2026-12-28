@@ -203,11 +203,14 @@ _kubbur_setup() {
   if (( _kubbur_suggest && ! $+functions[_zsh_autosuggest_start] )); then
     add-zle-hook-widget line-pre-redraw _kubbur_redraw
     add-zle-hook-widget line-finish _kubbur_clear_ghost
-    local widget key
+    local widget line
+    local -a lines
+    # One bindkey call, matched by zsh itself: no process per widget.
+    lines=("${(@f)$(bindkey -M main)}")
     for widget in forward-char end-of-line forward-word; do
       zle -N "_kubbur-$widget" _kubbur_accept
-      for key in "${(@f)$(bindkey -M main | command grep -E " (vi-)?$widget\$")}"; do
-        [[ "$key" == '"'* ]] && bindkey "${(Q)${key% *}}" "_kubbur-$widget"
+      for line in "${(@M)lines:#*' '(vi-|)$widget}"; do
+        [[ "$line" == '"'* ]] && bindkey "${(Q)${line% *}}" "_kubbur-$widget"
       done
     done
   fi

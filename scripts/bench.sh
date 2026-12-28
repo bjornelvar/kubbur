@@ -5,7 +5,8 @@ seq 1 2000000 > /tmp/big.txt
 echo "binary: $(stat -c %s "$KUBBUR") bytes"
 for i in 1 2 3; do
   from=$(date +%s%N); "$KUBBUR" & APP=$!
-  xdotool search --sync --onlyvisible --name '^(~|app|Kubbur)$' >/dev/null
+  # Polled every 20 ms; xdotool's own --sync waits in steps of 0.5 s.
+  until xdotool search --onlyvisible --name '^(~|app|Kubbur)$' >/dev/null 2>&1; do sleep 0.02; done
   echo "window after: $(( ($(date +%s%N) - from) / 1000000 )) ms"; sleep 1.5
   [[ $i == 3 ]] || { kill $APP; wait $APP 2>/dev/null; }
 done
