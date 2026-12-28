@@ -203,9 +203,20 @@ impl App {
         Ok(id)
     }
 
+    /// Puts a new window a little down and to the right of another, so that both can be seen.
+    fn step_aside(&self, new: Option<WindowId>, from: Option<WindowId>) {
+        let find = |id: Option<WindowId>| Some(&self.tabs.get(&id?)?.window);
+        let (Some(new), Some(from)) = (find(new), find(from)) else { return };
+        if let Ok(p) = from.outer_position() {
+            let step = (28.0 * new.scale_factor()) as i32;
+            new.set_outer_position(PhysicalPosition::new(p.x + step, p.y + step));
+        }
+    }
+
     /// `restored` is a saved session: a folder that is gone is no news then.
     fn launch(&mut self, event_loop: &ActiveEventLoop, launch: Launch, restored: bool) {
         let mut front = None;
+        let mut previous = self.order.last().copied();
         for window in launch.windows {
             let mut first = None;
             let mut last = None;
@@ -216,14 +227,19 @@ impl App {
                 if let (Some(missing), Some(tab)) = (missing.filter(|_| !restored), last.and_then(|id| self.tabs.get_mut(&id))) {
                     tab.notice(format!("{} does not exist, so this tab opened in your home folder.", missing.display()));
                 }
-                first = first.or(last);
+                if first.is_none() {
+                    // Before its other tabs join it.
+                    self.step_aside(last, previous);
+                    first = last;
+                }
             }
             if let Some(tab) = first.and_then(|id| self.tabs.get(&id)) {
                 tab.window.focus_window();
             }
             front = front.or(first);
+            previous = first.or(previous);
         }
-        // Windows open on top of each other, and the first has the word of the day.
+        // The first has the word of the day.
         if let Some(tab) = front.and_then(|id| self.tabs.get(&id)) {
             tab.window.focus_window();
         }
@@ -247,12 +263,8 @@ impl App {
             },
             Action::NewWindow => {
                 let dir = tab.directory();
-                let position = tab.window.outer_position().ok();
                 let new = self.open(event_loop, Open { dir, ..Default::default() });
-                if let (Some(p), Some(tab)) = (position, new.and_then(|id| self.tabs.get(&id))) {
-                    let step = (28.0 * tab.window.scale_factor()) as i32;
-                    tab.window.set_outer_position(PhysicalPosition::new(p.x + step, p.y + step));
-                }
+                self.step_aside(new, Some(id));
                 self.save_session();
             },
             Action::Close => {
