@@ -6,7 +6,7 @@ lookup; no chat, nothing more of it. README.md lists the features, keys and layo
 
 ## Where things stand (2026-12-28)
 
-- Everything is on `main`. `overnight` and `metal` are merged into it and can be deleted.
+- Everything is on `main`, public on GitHub under MIT. `overnight` and `metal` are merged into it and can be deleted.
 - Written on a Raspberry Pi. On the Mac, 0.4.0 passes all tests and lint, and a debug build (where
   objc2 checks every message signature) has been driven through tabs, windows, search, zoom, ask,
   copy, quit and restore without a complaint. Notifications need the installed app and have not.
@@ -27,6 +27,8 @@ What is left:
 - `./scripts/bundle.sh --install` builds and replaces /Applications/Kubbur.app. The running one
   stays the old one until it is quit. If you are running inside Kubbur, do not quit or kill
   it: ask the user to.
+- To publish: raise the version, commit and push `main`, `./scripts/bundle.sh --release`, then
+  `gh release create vX.Y.Z dist/Kubbur.tar.gz`. `scripts/install.sh` fetches the newest release.
 - `echo $TERM_PROGRAM_VERSION` in a tab says which build it is. The build number is the number of
   commits, so commit before installing; a `+` means uncommitted changes. Raise the version in
   Cargo.toml when there is something new to use.
