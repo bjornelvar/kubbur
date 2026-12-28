@@ -494,6 +494,9 @@ fn minimal(text: &str) -> String {
 }
 
 fn unpack_integration() -> std::io::Result<PathBuf> {
+    // Threads of one process would share the temporary file's name below.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock();
     let dir = config::data_dir().join("zsh");
     std::fs::create_dir_all(&dir)?;
     for (name, text) in [

@@ -17,6 +17,10 @@ To try it without installing: `cargo run --release`.
 | Key | |
 | --- | --- |
 | Cmd+T / Cmd+N / Cmd+W | new tab / new window / close |
+| Cmd+Shift+W | close the window with all its tabs (asks once if commands are running) |
+| Cmd+, | open `~/.config/kubbur/config.toml` in your text editor (created from the defaults if missing) |
+| Cmd+M, Ctrl+Cmd+F | minimize, full screen (the Window menu also has Zoom and AppKit's tab items) |
+| Option+Backspace / Option+Delete | delete the word before / after the cursor |
 | Cmd+Shift+T | reopen the last closed tab (folder and fixed title, not the commands; the last 10) |
 | Cmd+1…9, Ctrl+Tab, Cmd+Opt+←/→ | switch tab |
 | drag a tab | reorder, pull out into a window, drop into another |

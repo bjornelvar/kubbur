@@ -52,6 +52,8 @@ pub fn encode(key: &Key, text: Option<&str>, mods: ModifiersState, meta: bool, m
             NamedKey::Home => cursor('H'),
             NamedKey::End => cursor('F'),
             NamedKey::Insert => tilde(2),
+            // Forward kill of a word, as Option+Backspace kills backwards.
+            NamedKey::Delete if alt && !ctrl && !shift => "\x1bd".into(),
             NamedKey::Delete => tilde(3),
             NamedKey::PageUp => tilde(5),
             NamedKey::PageDown => tilde(6),
@@ -149,6 +151,17 @@ mod tests {
         // Option composes characters unless it is configured as Meta.
         assert_eq!(enc(Key::Character("@".into()), Some("@"), ModifiersState::ALT, false, normal), "@");
         assert_eq!(enc(Key::Character("b".into()), Some("b"), ModifiersState::ALT, true, normal), "\x1bb");
+    }
+
+    #[test]
+    fn option_delete_kills_the_word_after_the_cursor() {
+        let normal = TermMode::empty();
+        let del = || Key::Named(NamedKey::Delete);
+        assert_eq!(enc(del(), None, ModifiersState::ALT, false, normal), "\x1bd");
+        assert_eq!(enc(Key::Named(NamedKey::Backspace), None, ModifiersState::ALT, false, normal), "\x1b\x7f");
+        // Plain and with other modifiers it stays the escape sequence.
+        assert_eq!(enc(del(), None, ModifiersState::empty(), false, normal), "\x1b[3~");
+        assert_eq!(enc(del(), None, ModifiersState::ALT | ModifiersState::SHIFT, false, normal), "\x1b[3;4~");
     }
 
     #[test]

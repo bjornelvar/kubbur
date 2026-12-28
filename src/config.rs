@@ -260,6 +260,28 @@ pub fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
+/// Write the example config to `path` unless something is there already. The folder is made
+/// if needed. `create_new` fails on an existing file, so a file is never overwritten.
+pub fn create_config_at(path: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => file.write_all(EXAMPLE.as_bytes()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Make sure the config file exists and can be read, and say where it is.
+pub fn prepare_config() -> Result<PathBuf, String> {
+    let path = config_path();
+    create_config_at(&path).map_err(|e| format!("Could not create {}: {e}", path.display()))?;
+    std::fs::File::open(&path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    Ok(path)
+}
+
 pub fn modified() -> Option<SystemTime> {
     std::fs::metadata(config_path()).ok()?.modified().ok()
 }
@@ -407,6 +429,27 @@ mod tests {
         let default = Config { font: example.font.clone(), ..Config::default() };
         assert_eq!(format!("{example:?}"), format!("{default:?}"));
         assert_eq!(example.font.size, Font::default().size);
+    }
+
+    #[test]
+    fn config_file_is_created_but_never_overwritten() {
+        let dir = std::env::temp_dir().join(format!("kubbur-config-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("kubbur/config.toml");
+        // Neither the folder nor the file exists yet.
+        create_config_at(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), EXAMPLE);
+        // The user's own file stays as it is.
+        std::fs::write(&path, "[font]\nsize = 20\n").unwrap();
+        create_config_at(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[font]\nsize = 20\n");
+        // An empty file is theirs too.
+        std::fs::write(&path, "").unwrap();
+        create_config_at(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        // Something that is not a folder in the way is an error, not a panic.
+        assert!(create_config_at(&path.join("x/config.toml")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -4,8 +4,11 @@
 use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
-use objc2::{class, msg_send};
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSView, NSWindow, NSWindowOrderingMode};
+use objc2::{MainThreadMarker, class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSView, NSWindow,
+    NSWindowOrderingMode,
+};
 use objc2_foundation::{NSBundle, NSString};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -26,6 +29,41 @@ pub fn option_as_alt(setting: &str) -> winit::platform::macos::OptionAsAlt {
         "both" => OptionAsAlt::Both,
         _ => OptionAsAlt::None,
     }
+}
+
+/// Add a Window menu to the main menu and make it NSApp's windows menu, so AppKit puts the
+/// window list and its tab items (next tab, move tab to new window, merge all windows) there itself.
+/// The items have no target, so the key window gets them through the responder chain.
+pub fn window_menu() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(main) = app.mainMenu() else { return };
+    let menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("Window"));
+    let command = NSEventModifierFlags::Command;
+    let items = [
+        ("Minimize", sel!(performMiniaturize:), "m", command),
+        ("Zoom", sel!(performZoom:), "", NSEventModifierFlags::empty()),
+        ("Enter Full Screen", sel!(toggleFullScreen:), "f", command | NSEventModifierFlags::Control),
+    ];
+    for (title, action, key, mask) in items {
+        // SAFETY: each selector is an NSWindow action taking a sender.
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                mtm.alloc(),
+                &NSString::from_str(title),
+                Some(action),
+                &NSString::from_str(key),
+            )
+        };
+        if !key.is_empty() {
+            item.setKeyEquivalentModifierMask(mask);
+        }
+        menu.addItem(&item);
+    }
+    let item = NSMenuItem::new(mtm);
+    item.setSubmenu(Some(&menu));
+    main.addItem(&item);
+    app.setWindowsMenu(Some(&menu));
 }
 
 /// Put `child` in the same tab bar as `parent`, right after it.

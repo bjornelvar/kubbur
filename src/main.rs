@@ -225,6 +225,19 @@ impl App {
                     self.close(event_loop, id);
                 }
             },
+            Action::CloseWindow => {
+                let ids = self.window_group(id);
+                let running = ids.iter().filter_map(|id| self.tabs.get(id)).filter(|t| t.running().is_some()).count();
+                if self.tabs.get_mut(&id).is_some_and(|tab| tab.may_close_window(running)) {
+                    for id in ids {
+                        self.close(event_loop, id);
+                    }
+                }
+            },
+            Action::OpenConfig => match config::prepare_config().and_then(|path| open_in_editor(&path)) {
+                Ok(()) => {},
+                Err(e) => tab.notice(e),
+            },
             Action::Launch(name) => match config::load_launch(&name) {
                 Ok(launch) => {
                     self.launch(event_loop, launch, false);
@@ -282,6 +295,19 @@ impl App {
                 let _ = forward;
             },
         }
+    }
+
+    /// The tabs that share a tab bar with this one, this one included.
+    fn window_group(&self, id: WindowId) -> Vec<WindowId> {
+        #[cfg(target_os = "macos")]
+        {
+            let ids: Vec<WindowId> = self.order.iter().copied().filter(|id| self.tabs.contains_key(id)).collect();
+            let windows: Vec<&Window> = ids.iter().map(|id| &*self.tabs[id].window).collect();
+            if let Some(group) = mac::groups(&windows).into_iter().find(|g| g.iter().any(|&i| ids[i] == id)) {
+                return group.into_iter().map(|i| ids[i]).collect();
+            }
+        }
+        vec![id]
     }
 
     fn close(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
@@ -351,6 +377,9 @@ impl ApplicationHandler<UserEvent> for App {
         if !self.tabs.is_empty() {
             return;
         }
+        // winit installs its own menu before this first call, so this one goes after it.
+        #[cfg(target_os = "macos")]
+        mac::window_menu();
         match self.start_launch.take() {
             Some(launch) => self.launch(event_loop, launch, false),
             None => match self.plain_start.then(|| self.saver.load()).flatten() {
@@ -446,6 +475,27 @@ impl ApplicationHandler<UserEvent> for App {
             _ => {},
         }
     }
+}
+
+/// Opens the file in the default text editor without waiting for it.
+fn open_in_editor(path: &std::path::Path) -> Result<(), String> {
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = std::process::Command::new("open");
+        command.arg("-t");
+        command
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    let mut child = command
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+    // Reap it when it ends, so no zombie stays.
+    std::thread::spawn(move || drop(child.wait()));
+    Ok(())
 }
 
 struct StderrLog;

@@ -34,6 +34,9 @@ pub enum Action {
     Reopen,
     NewWindow,
     Close,
+    /// Every tab in this window.
+    CloseWindow,
+    OpenConfig,
     Launch(String),
     Ssh(String),
     Ask(u64, String, Arc<AtomicBool>),
@@ -108,7 +111,7 @@ pub struct Tab {
     preedit: String,
     focused: bool,
     occluded: bool,
-    close_armed: bool,
+    close_armed: usize,
 }
 
 pub fn grid_size(window: PhysicalSize<u32>, m: &Metrics, padding: f32) -> Size {
@@ -147,7 +150,7 @@ impl Tab {
             preedit: String::new(),
             focused: false,
             occluded: false,
-            close_armed: false,
+            close_armed: 0,
         }
     }
 
@@ -296,16 +299,30 @@ impl Tab {
         }
     }
 
+    /// The program of the command running in this tab, if any.
+    pub fn running(&self) -> Option<String> {
+        let state = self.session.state.lock();
+        state.blocks.last().filter(|b| b.is_running()).map(program_name)
+    }
+
+    /// Like `may_close` for a whole window: false, with a notice, the first time while
+    /// something runs. Only this tab is armed, so a hidden tab never closes unasked later.
+    pub fn may_close_window(&mut self, running: usize) -> bool {
+        if running <= self.close_armed {
+            return true;
+        }
+        let what = if running == 1 { "A command is".to_string() } else { format!("{running} commands are") };
+        self.notice(format!("{what} still running in this window. Close again to end them."));
+        self.close_armed = running;
+        false
+    }
+
     /// Ask once before closing on top of a running command.
     pub fn may_close(&mut self) -> bool {
-        let running = {
-            let state = self.session.state.lock();
-            state.blocks.last().filter(|b| b.is_running()).map(program_name)
-        };
-        match running {
-            Some(name) if !self.close_armed => {
+        match self.running() {
+            Some(name) if self.close_armed == 0 => {
                 self.notice(format!("{name} is still running. Close again to end it."));
-                self.close_armed = true;
+                self.close_armed = 1;
                 false
             },
             _ => true,
@@ -347,7 +364,7 @@ impl Tab {
         if matches!(event.logical_key, Key::Named(NamedKey::Shift | NamedKey::Control | NamedKey::Alt | NamedKey::Super)) {
             return None;
         }
-        self.close_armed = false;
+        self.close_armed = 0;
         if let Some(Overlay::Notice(_)) = self.overlay {
             self.overlay = None;
             self.redraw();
@@ -406,7 +423,9 @@ impl Tab {
                 "t" if shift => return Some(Action::Reopen),
                 "t" => return Some(Action::NewTab),
                 "n" => return Some(Action::NewWindow),
+                "w" if shift => return Some(Action::CloseWindow),
                 "w" => return Some(Action::Close),
+                "," => return Some(Action::OpenConfig),
                 "c" => return self.copy(shift).map(Action::Copy),
                 "v" => return Some(Action::Paste),
                 "k" => self.clear(),

@@ -62,11 +62,8 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 5. **Metal renderer** on branch `metal`: replace wgpu on the Mac with objc2-metal
    directly. Linux keeps wgpu, so tests still run here.
 6. Speed: profiled, see below.
-7. **Features**, chosen from a review of what a daily user would miss, one commit each:
-   a to e are done, see below.
-   f. Mac manners: a Window menu (minimise Cmd+M, zoom, full screen; as NSApp's windowsMenu, so
-      AppKit adds its own tab items), Cmd+, opens the config, Option+Delete-forward kills a word.
-   Maybe later: Option+click moves the cursor on the prompt line; light/dark theme pair.
+7. Features: done, see below. Maybe later: Option+click moves the cursor on the prompt line;
+   a light/dark theme pair.
 
 ## Done
 
@@ -94,7 +91,8 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
   is software rendering, which a Mac does not have. The window size was asked for under the
   state lock (most of the lock time); no longer.
 - Features: Cmd+Enter reuses a block's command; Shift+PageUp/PageDown and Cmd+Home/End scroll;
-  Option+Right takes a word of the suggestion; ssh hosts in Cmd+P; Cmd+Shift+T reopens a tab.
+  Option+Right takes a word of the suggestion; ssh hosts in Cmd+P; Cmd+Shift+T reopens a tab;
+  a Window menu, Cmd+, for the config, Option+Delete, Cmd+Shift+W for the whole window.
 
 ## Tried and dropped
 
@@ -126,3 +124,7 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 - Option+Right takes one word of the grey suggestion, also with `option_as_alt = "none"` (it sends ESC f); with no suggestion it moves a word. Try a path with your own WORDCHARS.
 - Cmd+P lists `Host` names from ~/.ssh/config after the launch configs; choosing one opens a tab titled `ssh HOST` with blocks working. Add a host while Kubbur runs: it shows at the next Cmd+P.
 - Cmd+Shift+T after Cmd+W, the close button and `exit`: the tab comes back in the same window, same folder and fixed title. After Cmd+Q and a restart it does not (the list is not saved).
+- Window menu (after winit's own): Minimize (Cmd+M), Zoom, Enter Full Screen (Ctrl+Cmd+F) work; AppKit adds the window list and its tab items once, none doubled. Ctrl+Tab and Cmd+Shift+[ ] still switch tabs; Cmd+` still cycles windows.
+- Cmd+, opens ~/.config/kubbur/config.toml in the default text editor; with the file gone it is created from the defaults first, and an existing one is never touched.
+- Option+forward-delete (fn+Option+Backspace) deletes the word after the cursor in zsh.
+- Cmd+Shift+W with three tabs closes all; with a command running in any of them it asks once ("Close again"), then ends them. Cmd+Shift+T brings the tabs back one by one.
