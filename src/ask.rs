@@ -11,10 +11,13 @@ use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-fn prompt(question: &str) -> String {
-    let os = if cfg!(target_os = "macos") { "macOS (BSD userland)" } else { "Linux" };
+/// `remote` is "Linux/bash" or similar when the prompt is on another machine.
+fn prompt(question: &str, remote: Option<&str>) -> String {
+    let local = if cfg!(target_os = "macos") { "Darwin/zsh" } else { "Linux/zsh" };
+    let (os, shell) = remote.unwrap_or(local).split_once('/').unwrap_or(("Unix", "sh"));
+    let os = if os == "Darwin" { "macOS (BSD userland)" } else { os };
     format!(
-        "Answer with one shell command for zsh on {os}. Output only the command on a single line: \
+        "Answer with one shell command for {shell} on {os}. Output only the command on a single line: \
          no explanation, no markdown, no alternatives. Where a detail is missing use an obvious \
          UPPERCASE placeholder such as FILE or USER@HOST.\n\nQuestion: {question}\n"
     )
@@ -114,7 +117,7 @@ pub fn clean(reply: &str) -> Option<String> {
     (!command.is_empty()).then_some(command)
 }
 
-pub fn ask(argv: &[String], question: &str) -> Result<String, String> {
+pub fn ask(argv: &[String], question: &str, remote: Option<&str>) -> Result<String, String> {
     let (program, args) = argv.split_first().ok_or("ask.command is empty in config.toml")?;
     let path = login_path();
     // Resolve against that PATH ourselves; spawn would search the parent's.
@@ -129,7 +132,7 @@ pub fn ask(argv: &[String], question: &str) -> Result<String, String> {
     let mut cmd = Command::new(resolved);
     // A neutral directory keeps project files out of the tool's context.
     cmd.args(args).env("PATH", path).current_dir(std::env::temp_dir());
-    clean(&run(cmd, &prompt(question), TIMEOUT)?).ok_or_else(|| "got an empty answer".into())
+    clean(&run(cmd, &prompt(question, remote), TIMEOUT)?).ok_or_else(|| "got an empty answer".into())
 }
 
 #[cfg(test)]
@@ -147,11 +150,17 @@ mod tests {
     }
 
     #[test]
+    fn asks_about_the_machine_the_prompt_is_on() {
+        assert!(prompt("x", Some("Linux/bash")).contains("for bash on Linux."));
+        assert!(prompt("x", Some("Darwin/zsh")).contains("for zsh on macOS (BSD userland)."));
+    }
+
+    #[test]
     fn runs_the_configured_command() {
         let argv = ["sh", "-c", "grep Question: | sed 's/Question: //'"].map(String::from);
-        assert_eq!(ask(&argv, "echo hi").unwrap(), "echo hi");
+        assert_eq!(ask(&argv, "echo hi", None).unwrap(), "echo hi");
         let argv = ["sh", "-c", "echo 'not logged in' >&2; exit 1"].map(String::from);
-        assert_eq!(ask(&argv, "x").unwrap_err().split_once(": ").unwrap().1, "not logged in");
-        assert!(ask(&["nope-nope".into()], "x").unwrap_err().contains("not found"));
+        assert_eq!(ask(&argv, "x", None).unwrap_err().split_once(": ").unwrap().1, "not logged in");
+        assert!(ask(&["nope-nope".into()], "x", None).unwrap_err().contains("not found"));
     }
 }

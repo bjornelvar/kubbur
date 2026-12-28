@@ -178,3 +178,118 @@ fn closing_ends_the_running_program() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// Starts a shell with a stand-in for ssh that "logs in" to another home
+/// directory on this machine, running what it is given the way sshd would.
+fn with_ssh(name: &str, remote_shell: &str, remote_rc: &str) -> Shell {
+    let shell = with_ssh_and_launch(name, remote_shell, remote_rc, &[]);
+    shell.wait_prompt(0);
+    shell
+}
+
+fn with_ssh_and_launch(name: &str, remote_shell: &str, remote_rc: &str, run: &[&str]) -> Shell {
+    let rc = format!(
+        r#"path=(~/bin $path); mkdir -p ~/bin ~/far
+cat > ~/bin/ssh <<'EOF'
+#!/bin/bash
+[[ $1 == -G ]] && {{ echo "user me"; echo "remotecommand none"; exit; }}
+echo "$#" >> ~/calls
+[[ $1 == -t ]] && shift
+[[ $1 == -p ]] && shift 2
+shift
+cd ~/far; export HOME=$PWD SHELL={remote_shell} TMPDIR=$PWD
+unset HISTFILE ZDOTDIR
+{remote_shell} -c "$1"
+code=$?
+echo "Connection closed."
+exit $code
+EOF
+chmod +x ~/bin/ssh; rehash
+cat > ~/far/.profile <<'EOF'
+{remote_rc}
+EOF
+cp ~/far/.profile ~/far/.zshrc
+"#
+    );
+    Shell::start(name, &rc, "", run)
+}
+
+fn command(shell: &Shell, id: u64) -> (String, Option<i32>, String) {
+    let state = shell.session.state.lock();
+    let block = state.blocks.get(id).unwrap();
+    (block.command.clone().unwrap_or_default(), block.exit, output_text(&state.term, id).unwrap())
+}
+
+#[test]
+fn ssh_sessions_have_blocks_with_bash() {
+    let shell = with_ssh("ssh-bash", "/bin/bash", "PS1='far% '; greeting=hi; HISTCONTROL=ignoreboth");
+    shell.run("ssh -p 22 pi", 1);
+    shell.run("echo $greeting $0; false", 2);
+    shell.run("echo $?", 3);
+    // Neither of these gets a new history entry.
+    shell.run("echo $?", 4);
+    shell.run(" echo 'secret   100%'", 5);
+    shell.run("ls -A", 6);
+    {
+        let state = shell.session.state.lock();
+        assert_eq!(state.blocks.remote(), Some("Linux/bash"));
+        assert_eq!(state.blocks.parent().unwrap().command.as_deref(), Some("ssh -p 22 pi"));
+        assert!(state.blocks.parent().unwrap().is_running());
+        // A new tab opens on this machine, so the far side's folder must not leak in.
+        assert!(!state.cwd.as_ref().unwrap().ends_with("far"));
+    }
+    shell.run("exit 7", 7);
+
+    assert_eq!(command(&shell, 1), ("echo $greeting $0; false".into(), Some(1), "hi /bin/bash".into()));
+    assert_eq!(command(&shell, 2), ("echo $?".into(), Some(0), "1".into()));
+    assert_eq!(command(&shell, 3), ("echo $?".into(), Some(0), "0".into()));
+    assert_eq!(command(&shell, 4), ("echo 'secret   100%'".into(), Some(0), "secret   100%".into()));
+    let leftovers = command(&shell, 5).2;
+    assert!(!leftovers.contains("kubbur."), "temporary files left behind: {leftovers}");
+    assert_eq!(command(&shell, 0).1, Some(7));
+    let state = shell.session.state.lock();
+    assert!(state.blocks.parent().is_none() && state.blocks.remote().is_none());
+}
+
+#[test]
+fn ssh_sessions_have_blocks_with_zsh() {
+    let shell = with_ssh("ssh-zsh", "/bin/zsh", "PS1='far%% '; greeting=hi");
+    shell.run("ssh pi", 1);
+    shell.run("echo $greeting; false", 2);
+    shell.run("ls -A", 3);
+    assert_eq!(shell.session.state.lock().blocks.remote(), Some("Linux/zsh"));
+    shell.run("exit", 4);
+    assert_eq!(command(&shell, 1), ("echo $greeting; false".into(), Some(1), "hi".into()));
+    let leftovers = command(&shell, 2).2;
+    assert!(!leftovers.contains("kubbur."), "temporary files left behind: {leftovers}");
+    assert_eq!(command(&shell, 0).1, Some(0));
+}
+
+#[test]
+fn ssh_falls_back_to_a_plain_login() {
+    let shell = with_ssh("ssh-sh", "/bin/sh", "PS1='far% '");
+    shell.session.write("ssh pi\recho plain $((40 + 2))\r");
+    shell.wait("plain shell", |s| screen(s).contains("plain 42"));
+    shell.run("exit", 1);
+    assert_eq!(command(&shell, 0).0, "ssh pi");
+}
+
+#[test]
+fn other_uses_of_ssh_are_left_alone() {
+    let shell = with_ssh("ssh-other", "/bin/sh", "");
+    let uses = ["ssh pi uptime", "ssh -N pi", "ssh -T pi", "echo x | ssh pi", "ssh -W a:1 pi", "ssh pi -p 22 -t uptime"];
+    for (i, command) in uses.iter().enumerate() {
+        shell.run(command, i as u64 + 1);
+    }
+    // The stand-in logs how many arguments it got; ours would add "-t" and the script.
+    shell.run("cat ~/calls", uses.len() as u64 + 1);
+    let given: Vec<String> = uses.iter().map(|u| u.rsplit("| ").next().unwrap().split(' ').skip(1).count().to_string()).collect();
+    assert_eq!(command(&shell, uses.len() as u64).2, given.join("\n"));
+}
+
+#[test]
+fn launch_commands_continue_inside_ssh() {
+    let shell = with_ssh_and_launch("ssh-launch", "/bin/bash", "PS1='far% '", &["ssh pi", "echo on ${PWD##*/}"]);
+    shell.wait_prompt(2);
+    assert_eq!(command(&shell, 1), ("echo on ${PWD##*/}".into(), Some(0), "on far".into()));
+}

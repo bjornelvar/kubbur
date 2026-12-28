@@ -12,4 +12,9 @@ fi
   [[ -r "${ZDOTDIR:-$HOME}/.zshenv" ]] && builtin source "${ZDOTDIR:-$HOME}/.zshenv"
 } always {
   [[ -o interactive ]] && builtin source "$_kubbur_dir/kubbur.zsh"
+  # At the far end of ssh these files are temporary.
+  if [[ -n "$KUBBUR_TEMP" ]]; then
+    command rm -rf -- "$KUBBUR_TEMP"
+    unset KUBBUR_TEMP
+  fi
 }

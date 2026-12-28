@@ -4,7 +4,10 @@
 typeset -g _kubbur_running=0
 typeset -g _kubbur_suggest="${KUBBUR_SUGGESTIONS:-1}"
 typeset -g _kubbur_ghost=""
-unset KUBBUR_SUGGESTIONS
+typeset -g _kubbur_ssh="${KUBBUR_SSH:-0}"
+# "local", or a description like "Linux/zsh" at the far end of ssh.
+typeset -g _kubbur_name="${KUBBUR_NAME:-local}"
+unset KUBBUR_SUGGESTIONS KUBBUR_SSH KUBBUR_NAME
 
 # Percent-encode only what would break the escape sequence.
 _kubbur_encode() {
@@ -23,10 +26,13 @@ _kubbur_precmd() {
   emulate -L zsh
   if (( _kubbur_running )); then
     _kubbur_running=0
-    print -rn -- $'\e]133;D;'"$code"$'\a'
+    print -rn -- $'\e]133;D;'"$code;kubbur=$_kubbur_name"$'\a'
   fi
-  _kubbur_encode "$PWD"
-  print -rn -- $'\e]7;file://'"${HOST}${REPLY}"$'\a\e]133;A\a'
+  if [[ "$_kubbur_name" == local ]]; then
+    _kubbur_encode "$PWD"
+    print -rn -- $'\e]7;file://'"$REPLY"$'\a'
+  fi
+  print -rn -- $'\e]133;A;kubbur='"$_kubbur_name"$'\a'
 }
 
 _kubbur_preexec() {
@@ -34,7 +40,7 @@ _kubbur_preexec() {
   local REPLY
   _kubbur_running=1
   _kubbur_encode "$1"
-  print -rn -- $'\e]133;C;'"${REPLY[1,8000]}"$'\a'
+  print -rn -- $'\e]133;C;cmdline_url='"${REPLY[1,8000]}"$'\a'
 }
 
 _kubbur_line_init() { print -rn -- $'\e]133;B\a' }
@@ -74,6 +80,47 @@ _kubbur_accept() {
   fi
 }
 
+# --- ssh -------------------------------------------------------------------
+
+# Interactive logins get this same integration on the other end. Anything else
+# (a remote command, a tunnel, piped input) goes to ssh untouched. To bypass it
+# once: command ssh HOST
+_kubbur_ssh() {
+  if _kubbur_ssh_is_login "$@"; then
+    command ssh -t "$@" "$(<"$_kubbur_dir/ssh-command")"
+  else
+    command ssh "$@"
+  fi
+}
+
+_kubbur_ssh_is_login() {
+  emulate -L zsh
+  setopt extended_glob
+  [[ -t 0 && -t 1 && -r "$_kubbur_dir/ssh-command" ]] || return 1
+  local -a rest=("$@")
+  local word host=""
+  while (( $#rest )); do
+    word="$rest[1]"
+    shift rest
+    case "$word" in
+      # Flags, the last of which takes a value: attached to it, or the next word.
+      -[46AaCgKkMqtvXxYy]#[BbcDEeFIiJLlmoPpRSw]) (( $#rest )) || return 1; shift rest ;;
+      -[46AaCgKkMqtvXxYy]#[BbcDEeFIiJLlmoPpRSw]*) ;;
+      -[46AaCgKkMqtvXxYy]##) ;;
+      -*) return 1 ;;
+      *) [[ -z "$host" ]] || return 1; host="$word" ;;
+    esac
+  done
+  [[ -n "$host" ]] || return 1
+  # ~/.ssh/config can set a command of its own, or say no terminal. Git hosts
+  # have no shell to set up.
+  local settings
+  settings=$'\n'"$(command ssh -G "$@" 2>/dev/null)"$'\n' || return 1
+  [[ "$settings" == *$'\n'user\ * ]] || return 1
+  settings="${settings//$'\n'remotecommand none/}"
+  [[ "$settings" != *$'\n'(remotecommand\ |requesttty\ (no|false)|user\ git|sessiontype\ (none|subsystem))* ]]
+}
+
 # --- setup, run at the first prompt so it comes after your .zshrc ----------
 
 _kubbur_setup() {
@@ -95,6 +142,9 @@ _kubbur_setup() {
         [[ "$key" == '"'* ]] && bindkey "${(Q)${key% *}}" "_kubbur-$widget"
       done
     done
+  fi
+  if (( _kubbur_ssh && ! $+functions[ssh] )); then
+    functions[ssh]='_kubbur_ssh "$@"'
   fi
   (exit $code)
   _kubbur_precmd

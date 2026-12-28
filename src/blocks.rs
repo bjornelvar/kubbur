@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Term;
-use alacritty_terminal::term::cell::{Cell, Hyperlink};
+use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
+
+use crate::osc::Source;
 
 const SCHEME: &str = "kubbur-block:";
 /// Metadata kept per tab; far more than fits in the default scrollback.
@@ -41,10 +43,25 @@ impl Block {
 pub struct Blocks {
     list: VecDeque<Block>,
     next: u64,
+    /// The command (ssh, usually) whose own shell the newer blocks belong to.
+    parent: Option<u64>,
+    /// How that shell describes itself.
+    remote: Option<String>,
+    local_seen: bool,
 }
 
 impl Blocks {
-    pub fn begin(&mut self) -> u64 {
+    pub fn begin(&mut self, source: Source) -> u64 {
+        match source {
+            Source::Local => {
+                (self.parent, self.remote) = (None, None);
+                self.local_seen = true;
+            },
+            Source::Nested(name) => {
+                self.parent = self.parent.or(self.last().filter(|b| b.is_running()).map(|b| b.id));
+                self.remote = name;
+            },
+        }
         let id = self.next;
         self.next += 1;
         self.list.push_back(Block { id, command: None, started: None, duration: None, exit: None });
@@ -55,20 +72,53 @@ impl Blocks {
     }
 
     pub fn start_command(&mut self, command: String) {
-        if let Some(block) = self.list.back_mut() {
+        if let Some(block) = self.list.back_mut().filter(|b| b.started.is_none()) {
             block.command = Some(command);
             block.started = Some(Instant::now());
         }
     }
 
-    pub fn finish_command(&mut self, exit: Option<i32>) {
-        if let Some(block) = self.list.back_mut()
+    pub fn finish_command(&mut self, exit: Option<i32>, source: Source) {
+        let last = self.next.wrapping_sub(1);
+        match self.parent {
+            // The nested shell is gone, and with it whatever it was running ("exit", say).
+            Some(parent) if source == Source::Local => {
+                self.finish(last, None);
+                self.finish(parent, exit);
+                (self.parent, self.remote) = (None, None);
+            },
+            Some(_) => self.finish(last, exit),
+            None if source == Source::Local => self.finish(last, exit),
+            // A shell reporting status before its first prompt has not run anything yet;
+            // without our own integration, though, this is the only shell there is.
+            None if self.local_seen => {},
+            None => self.finish(last, exit),
+        }
+    }
+
+    fn finish(&mut self, id: u64, exit: Option<i32>) {
+        if let Some(block) = self.get_mut(id)
             && let Some(started) = block.started
             && block.duration.is_none()
         {
             block.duration = Some(started.elapsed());
             block.exit = exit;
         }
+    }
+
+    /// The running command whose shell we are inside of, such as `ssh pi`.
+    pub fn parent(&self) -> Option<&Block> {
+        self.get(self.parent?)
+    }
+
+    /// "Linux/bash" when inside a shell on another machine that told us so.
+    pub fn remote(&self) -> Option<&str> {
+        self.remote.as_deref()
+    }
+
+    fn get_mut(&mut self, id: u64) -> Option<&mut Block> {
+        let first = self.list.front()?.id;
+        self.list.get_mut(usize::try_from(id.checked_sub(first)?).ok()?)
     }
 
     pub fn get(&self, id: u64) -> Option<&Block> {
@@ -86,13 +136,45 @@ impl Blocks {
     }
 }
 
-pub fn tag(id: u64) -> Hyperlink {
-    Hyperlink::new(Some(id.to_string()), format!("{SCHEME}{id}"))
+/// `part` is 0 for the prompt itself. What is typed after it counts up from 1,
+/// once per time the prompt is drawn, so stale copies can be told apart.
+pub fn tag(id: u64, part: u32) -> Hyperlink {
+    Hyperlink::new(Some(id.to_string()), format!("{SCHEME}{id}:{part}"))
+}
+
+fn cell_part(cell: &Cell) -> Option<(u64, u32)> {
+    cell.extra.as_ref()?;
+    let link = cell.hyperlink()?;
+    let (id, part) = link.uri().strip_prefix(SCHEME)?.split_once(':')?;
+    Some((id.parse().ok()?, part.parse().ok()?))
 }
 
 pub fn cell_tag(cell: &Cell) -> Option<u64> {
-    cell.extra.as_ref()?;
-    cell.hyperlink()?.uri().strip_prefix(SCHEME)?.parse().ok()
+    cell_part(cell).map(|(id, _)| id)
+}
+
+/// The command as it appears on screen, for shells that don't report it.
+pub fn typed_text<T>(term: &Term<T>, id: u64, part: u32) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let top = term.topmost_line().0;
+    for l in (top..=term.grid().cursor.point.line.0).rev() {
+        let row = &term.grid()[Line(l)];
+        let cells = (0..term.columns()).map(|c| &row[Column(c)]).filter(|c| cell_part(c) == Some((id, part)));
+        let text: String =
+            cells.filter(|c| !c.flags.contains(Flags::WIDE_CHAR_SPACER)).map(|c| c.c).collect();
+        if text.is_empty() {
+            if lines.is_empty() {
+                continue;
+            }
+            break;
+        }
+        if row[term.last_column()].flags.contains(Flags::WRAPLINE) && !lines.is_empty() {
+            lines[0].insert_str(0, &text);
+        } else {
+            lines.insert(0, text);
+        }
+    }
+    lines.join("\n").trim().to_string()
 }
 
 /// Block id of a prompt row, or None for output rows.

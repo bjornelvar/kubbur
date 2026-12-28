@@ -11,15 +11,25 @@ const MAX_LEN: usize = 64 * 1024;
 #[derive(Debug, PartialEq)]
 pub enum Mark {
     /// 133;A: a new prompt is about to be drawn.
-    PromptStart,
-    /// 133;B: the line editor is ready to receive keys.
+    PromptStart(Source),
+    /// 133;B: the prompt is drawn and the line editor is ready to receive keys.
     InputReady,
-    /// 133;C;<command>: the command is about to run.
-    CommandStart(String),
+    /// 133;C;cmdline_url=<command>: the command is about to run.
+    CommandStart(Option<String>),
     /// 133;D;<status>: the command finished.
-    CommandEnd(Option<i32>),
-    /// OSC 7: the shell's working directory.
+    CommandEnd(Option<i32>, Source),
+    /// OSC 7: the working directory of the shell on this machine.
     Cwd(PathBuf),
+}
+
+/// Which shell sent a mark.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// The one Kubbur started, on this machine.
+    Local,
+    /// Any other, such as the far end of an ssh session. Describes itself as
+    /// "Linux/bash" when it is running our integration.
+    Nested(Option<String>),
 }
 
 pub enum Segment<'a> {
@@ -113,20 +123,42 @@ fn parse_133(body: &[u8]) -> Option<Mark> {
         None => (body, &b""[..]),
     };
     match kind {
-        b"A" => Some(Mark::PromptStart),
+        b"A" => Some(Mark::PromptStart(source(args))),
         b"B" => Some(Mark::InputReady),
-        b"C" => Some(Mark::CommandStart(String::from_utf8_lossy(&unescape(args)).into_owned())),
-        b"D" => Some(Mark::CommandEnd(std::str::from_utf8(args).ok().and_then(|s| s.parse().ok()))),
+        b"C" => {
+            let command = args.strip_prefix(b"cmdline_url=").map(unescape);
+            Some(Mark::CommandStart(command.map(|c| String::from_utf8_lossy(&c).into_owned())))
+        },
+        b"D" => {
+            let status = args.split(|b| *b == b';').next().and_then(|s| std::str::from_utf8(s).ok()?.parse().ok());
+            Some(Mark::CommandEnd(status, source(args)))
+        },
         _ => None,
+    }
+}
+
+fn source(args: &[u8]) -> Source {
+    match args.split(|b| *b == b';').find_map(|a| a.strip_prefix(b"kubbur=")) {
+        Some(b"local") => Source::Local,
+        Some(name) => {
+            // Comes from another machine and ends up in a question to the ask command: keep it plain.
+            let name: String = name.iter().take(40).map(|b| *b as char).collect();
+            let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || "/_-.".contains(c));
+            Source::Nested(plain.then_some(name))
+        },
+        None => Source::Nested(None),
     }
 }
 
 fn parse_cwd(body: &[u8]) -> Option<Mark> {
     use std::os::unix::ffi::OsStringExt;
-    // file://host/path
+    // file:///path. A host name means the path may be on another machine, so skip those.
     let rest = body.strip_prefix(b"file://")?;
-    let slash = rest.iter().position(|b| *b == b'/')?;
-    let path = unescape(&rest[slash..]);
+    let rest = rest.strip_prefix(b"localhost").unwrap_or(rest);
+    if rest.first() != Some(&b'/') {
+        return None;
+    }
+    let path = unescape(rest);
     Some(Mark::Cwd(PathBuf::from(std::ffi::OsString::from_vec(path))))
 }
 
@@ -168,18 +200,18 @@ mod tests {
         (data, marks)
     }
 
-    const STREAM: &[u8] = b"a\x1b[31mb\x1b]133;D;1\x07\x1b]7;file://mac/Users/b/My%20Dir\x07\x1b]133;A\x1b\\$ \
-        \x1b]0;title\x07\x1b]133;C;echo 50%25; ls%0apwd\x07out";
+    const STREAM: &[u8] = b"a\x1b[31mb\x1b]133;D;1;kubbur=local\x07\x1b]7;file:///Users/b/My%20Dir\x07\x1b]7;file://pi/home\x07\x1b]133;A;kubbur=Linux/bash\x1b\\$ \
+        \x1b]0;title\x07\x1b]133;C;cmdline_url=echo 50%25; ls%0apwd\x07out";
 
     #[test]
     fn extracts_marks_and_keeps_everything_else() {
         let (data, marks) = run(&[STREAM]);
         assert_eq!(data, b"a\x1b[31mb$ \x1b]0;title\x07out");
         assert_eq!(marks, vec![
-            (7, Mark::CommandEnd(Some(1))),
+            (7, Mark::CommandEnd(Some(1), Source::Local)),
             (7, Mark::Cwd("/Users/b/My Dir".into())),
-            (7, Mark::PromptStart),
-            (19, Mark::CommandStart("echo 50%; ls\npwd".into())),
+            (7, Mark::PromptStart(Source::Nested(Some("Linux/bash".into())))),
+            (19, Mark::CommandStart(Some("echo 50%; ls\npwd".into()))),
         ]);
     }
 

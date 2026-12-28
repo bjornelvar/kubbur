@@ -72,11 +72,13 @@ pub struct Shell {
     pub args: Vec<String>,
     pub integration: bool,
     pub suggestions: bool,
+    /// Carry the integration into ssh sessions.
+    pub ssh: bool,
 }
 
 impl Default for Shell {
     fn default() -> Self {
-        Self { program: String::new(), args: vec![], integration: true, suggestions: true }
+        Self { program: String::new(), args: vec![], integration: true, suggestions: true, ssh: true }
     }
 }
 

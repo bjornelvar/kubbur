@@ -47,7 +47,8 @@ and "zsh" are sent. Point it at a local model or set it to `[]` to turn it off.
 
 Launch configs go in `~/.config/kubbur/launch/NAME.toml`; see
 [examples/launch/work.toml](examples/launch/work.toml). Commands in `run` are
-typed one at a time, each when the previous one is done.
+typed one at a time, each when the previous one is done. After `ssh HOST`, the rest
+run on that machine.
 
 ## How it works
 
@@ -56,14 +57,29 @@ on macOS), and `wgpu` draws them through Metal in one draw call. It only draws
 when something changes.
 
 - `shell/`: zsh integration, loaded through `ZDOTDIR` so no dotfile is touched. It
-  marks prompts and commands with OSC 133.
+  marks prompts and commands with OSC 133. `remote.sh` and `kubbur.bash` are the ssh side.
 - `src/osc.rs`: picks those marks out of the output stream.
 - `src/blocks.rs`: tags prompt cells with a block id. The tag lives in the grid, so
   blocks stay correct through scrolling and resizing.
 - `src/session.rs`: PTY and its threads. `src/tab.rs`: one window's input and drawing.
 - `src/render.rs`: GPU and glyph atlas. `src/mac.rs`: native window tabs.
 
-Blocks and suggestions need zsh. Inside `ssh`, the whole session is one block.
+Blocks and suggestions need zsh on the Mac.
+
+## SSH
+
+`ssh HOST` keeps blocks working on the other machine, and Cmd+I answers for that
+machine's system and shell. Nothing needs installing there: Kubbur wraps `ssh` and
+sends its integration along as the command to run. That unpacks into a private temp
+folder, which is deleted once the shell has read it, and starts your login shell.
+
+- bash 4.4+ and zsh get blocks; zsh gets suggestions too. fish 4 marks its own
+  prompts. Any other shell is a plain login.
+- Only interactive logins are touched, not `ssh HOST command`, tunnels, git or scp.
+- Devices that are not Unix machines (routers, switches) may reject the command. Use
+  `command ssh HOST` for those, or set `ssh = false` under `[shell]`.
+- Not covered: a second `ssh` from the remote machine, `sudo -i`, `docker exec`, and
+  shells inside tmux.
 
 ## Development without a Mac
 

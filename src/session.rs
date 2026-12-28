@@ -85,6 +85,8 @@ pub struct State {
     queued: VecDeque<String>,
     writer: Sender<Vec<u8>>,
     drop_history: bool,
+    /// Block being typed into, and how often its prompt has been drawn.
+    input: (u64, u32),
 }
 
 impl State {
@@ -100,6 +102,7 @@ impl State {
             queued: queued.into(),
             writer,
             drop_history: false,
+            input: (0, 0),
         }
     }
 
@@ -123,11 +126,20 @@ impl State {
 
     fn mark(&mut self, mark: Mark) {
         match mark {
-            Mark::PromptStart => {
-                let id = self.blocks.begin();
-                self.set_tag(Some(id));
+            Mark::PromptStart(source) => {
+                self.input = (self.blocks.begin(source), 0);
+                self.set_tag(Some(self.input));
             },
             Mark::InputReady => {
+                if !self.blocks.at_prompt() {
+                    return;
+                }
+                self.input.1 += 1;
+                self.set_tag(Some(self.input));
+                // Drawn again after a resize, say: not a new prompt.
+                if self.input.1 > 1 {
+                    return;
+                }
                 if let Some(command) = self.queued.pop_front() {
                     let _ = self.writer.send(format!("{command}\r").into_bytes());
                 }
@@ -135,18 +147,21 @@ impl State {
             Mark::CommandStart(command) => {
                 self.drop_history = false;
                 self.set_tag(None);
+                let command = command
+                    .unwrap_or_else(|| blocks::typed_text(&self.term, self.input.0, self.input.1));
                 self.blocks.start_command(command);
             },
-            Mark::CommandEnd(exit) => {
+            Mark::CommandEnd(exit, source) => {
                 self.set_tag(None);
-                self.blocks.finish_command(exit);
+                self.blocks.finish_command(exit, source);
             },
             Mark::Cwd(path) => self.cwd = Some(path),
         }
     }
 
-    fn set_tag(&mut self, id: Option<u64>) {
-        self.term.grid_mut().cursor.template.set_hyperlink(id.map(blocks::tag));
+    fn set_tag(&mut self, tag: Option<(u64, u32)>) {
+        let link = tag.map(|(id, part)| blocks::tag(id, part));
+        self.term.grid_mut().cursor.template.set_hyperlink(link);
     }
 
     fn sync_deadline(&self) -> Option<Instant> {
@@ -352,6 +367,7 @@ fn environment(config: &Config) -> HashMap<String, String> {
                     env.insert("KUBBUR_ZDOTDIR".into(), original);
                 }
                 env.insert("ZDOTDIR".into(), dir.to_string_lossy().into_owned());
+                env.insert("KUBBUR_SSH".into(), (config.shell.ssh as u8).to_string());
                 env.insert("KUBBUR_SUGGESTIONS".into(), (config.shell.suggestions as u8).to_string());
             },
             Err(e) => log::error!("shell integration unavailable: {e}"),
@@ -360,12 +376,31 @@ fn environment(config: &Config) -> HashMap<String, String> {
     env
 }
 
+const ZSHENV: &str = include_str!("../shell/zshenv");
+const ZSH: &str = include_str!("../shell/kubbur.zsh");
+
+/// What the ssh wrapper runs on the other machine: a small script with the
+/// integration files as arguments, base64-encoded to get past any login shell.
+fn remote_command() -> String {
+    use base64::Engine;
+    let encode = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+    // Joined to one line without comments; it must not contain single quotes.
+    let script: Vec<&str> = include_str!("../shell/remote.sh")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    let files = [ZSHENV, ZSH, include_str!("../shell/kubbur.bash")].map(encode).join(" ");
+    format!("exec sh -c '{}' kubbur {files}", script.join(" "))
+}
+
 fn unpack_integration() -> std::io::Result<PathBuf> {
     let dir = config::data_dir().join("zsh");
     std::fs::create_dir_all(&dir)?;
     for (name, text) in [
-        (".zshenv", include_str!("../shell/zshenv")),
-        ("kubbur.zsh", include_str!("../shell/kubbur.zsh")),
+        (".zshenv", ZSHENV),
+        ("kubbur.zsh", ZSH),
+        ("ssh-command", &remote_command()),
     ] {
         let path = dir.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {

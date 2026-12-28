@@ -20,6 +20,7 @@ program = ""              # empty = your login shell
 args = []
 integration = true        # blocks (zsh only)
 suggestions = true        # grey history suggestions, → to accept (zsh only)
+ssh = true                # blocks inside ssh sessions too (bash 4.4+ and zsh on the other end)
 
 [ask]
 # Cmd+I. The question goes in on stdin and one command comes back on stdout, so

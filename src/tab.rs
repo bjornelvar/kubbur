@@ -1041,10 +1041,12 @@ fn title(state: &State, fixed: Option<&str>, program: Option<&str>) -> String {
     if let Some(title) = fixed {
         return title.to_string();
     }
-    let running = state.blocks.last().filter(|b| b.is_running());
+    // Inside ssh, the session itself names the tab whether or not something is running in it.
+    let running = state.blocks.parent().or(state.blocks.last()).filter(|b| b.is_running());
     if let Some(block) = running {
         return match program {
             Some(title) if !title.trim().is_empty() => title.to_string(),
+            _ if state.blocks.parent().is_some() => block.command.clone().unwrap_or_default(),
             _ => program_name(block),
         };
     }

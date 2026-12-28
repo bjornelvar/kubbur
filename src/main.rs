@@ -205,8 +205,10 @@ impl App {
             Action::Ask(request, question) => {
                 let argv = self.config.ask.command.clone();
                 let proxy = self.proxy.clone();
+                let remote = tab.session.state.lock().blocks.remote().map(String::from);
                 std::thread::spawn(move || {
-                    let _ = proxy.send_event(UserEvent::Answer(id, request, ask::ask(&argv, &question)));
+                    let answer = ask::ask(&argv, &question, remote.as_deref());
+                    let _ = proxy.send_event(UserEvent::Answer(id, request, answer));
                 });
             },
             Action::Copy(text) => {
