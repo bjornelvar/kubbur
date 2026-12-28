@@ -58,14 +58,31 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
    reopen them on a plain start. Not with DIR or --launch. Saved on change, written
    atomically, so it survives a crash. Closing the last tab yourself means nothing to
    restore; quitting restores. `restore = true` in the config. No scrollback, no commands.
-4. **Fewer dependencies.** Trim features first (objc2-app-kit and friends default to
-   everything; alacritty_terminal's serde). Then log, env_logger, pollster, arboard on
-   the Mac, bytemuck's derive.
+4. Fewer dependencies: done, see below. What is left is wgpu, item 5.
 5. **Metal renderer** on branch `metal`: replace wgpu on the Mac with objc2-metal
    directly. Linux keeps wgpu, so tests still run here.
-6. **Bug hunt and speed.** Reviewers read one area each and report only defects they
-   can demonstrate. Profile the output path.
-7. **Ideas**, best first, judged against "What Kubbur is for".
+6. **Bug hunt and speed.** From the review of the output path, before the features:
+   Defects: a synchronized update (mode 2026) that never ends freezes the view while output
+   keeps coming, since only an idle select() ends it; OSC 133 marks are handled before text
+   still in the sync buffer; a program can forge block tags with an OSC 8 `kubbur-block:` link;
+   ask.rs reads unbounded output, Esc leaves the tool running, colour codes leave `[32m`;
+   more glyphs than the atlas holds redraws every frame; unbounded reply queue; cmdline_url
+   not capped. To check: missing combining marks drawn as boxes.
+   Speed, profile first (perf): state lock held while building quads; frames drawn faster
+   than anyone can see during a flood; block_at scanning all scrollback per frame.
+7. **Features**, chosen from a review of what a daily user would miss, one commit each:
+   a. Cmd+Enter with a block selected puts its command on the prompt (keys::paste, never
+      runs it), then deselects. Not plain Enter: a click also selects a block. Nothing when
+      the block has no command, a command is running, or in the alt screen.
+   b. Shift+PageUp/PageDown scroll a screen; Cmd+Home/End go to the top and bottom. In the
+      alt screen, which has no scrollback, the keys go to the program as before.
+   c. Option+Right takes one word of the grey suggestion; Right and End still take it all.
+   d. Cmd+P also lists hosts from ~/.ssh/config (no wildcards, no Include); choosing one opens
+      a tab running `ssh HOST`. A launch config of the same name wins.
+   e. Cmd+Shift+T reopens the last closed tab: folder and fixed title, last 10.
+   f. Mac manners: a Window menu (minimise Cmd+M, zoom, full screen; as NSApp's windowsMenu, so
+      AppKit adds its own tab items), Cmd+, opens the config, Option+Delete-forward kills a word.
+   Maybe later: Option+click moves the cursor on the prompt line; light/dark theme pair.
 
 ## Done
 
@@ -83,9 +100,15 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 - Window/input review fixes: Option as Alt per side, URLs inside URLs, stray mouse release
   after Cmd+click, pixel size after a display change, OSC 11 fills the whole window, Cmd+Q
   could save a half-closed session.
+- Fewer dependencies: 124 to 115 crates. Trimmed objc2 features; pollster, env_logger and (on
+  the Mac) arboard replaced by a few lines each. RUST_LOG no longer does anything.
 
 ## Tried and dropped
 
+- Dropping alacritty_terminal's serde feature, bytemuck's derive, memchr, base64, unicode-width:
+  other crates pull them in anyway.
+- Not built, on purpose: splits, input editor, collapse/bookmark, command palette, global
+  hotkey, ligatures, images, blur, key config, regex search (cost or no need).
 - Wrapping `exec` in a function to keep blocks after `exec zsh`: would break `exec 3>&1`.
 
 ## Try on the Mac
@@ -100,3 +123,5 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 - Cmd+click a URL inside another URL (`?r=https://b.com`), on both parts; Cmd+click in `vim` with mouse on, no stray release.
 - Move a window to a display with another scale: `stty size` fine and `printf '\e[14t'` (pixel size) follows.
 - Cmd+Q with several tabs and windows: the saved session keeps all of them (saving stops at the first window the system closes).
+- Copy and paste in a Mac build now use NSPasteboard instead of arboard: copy with Cmd+C (a block and a selection), paste with Cmd+V (including text with á, þ, emoji and a multi-line paste), and OSC 52 (`printf '\e]52;c;%s\a' "$(printf hi | base64)"` then Cmd+V elsewhere). Empty or non-text clipboard: Cmd+V does nothing.
+- Everything still starts and draws after the objc2 features were trimmed (only `NSView`, `NSWindow`, `NSGraphics`, `NSPasteboard` and the like are on now): tabs, Cmd+T, notifications.

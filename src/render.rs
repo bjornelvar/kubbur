@@ -24,6 +24,17 @@ struct Quad {
     kind: u32,
 }
 
+/// The value of a future that is done at once. wgpu's native backends answer these requests
+/// before returning the future, so nothing needs to wake us; if one is not done, give up.
+fn now<T>(future: impl std::future::Future<Output = T>) -> Result<T, String> {
+    let mut future = std::pin::pin!(future);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match future.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(value) => Ok(value),
+        std::task::Poll::Pending => Err("the graphics driver did not answer".into()),
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Face {
     pub bold: bool,
@@ -108,16 +119,16 @@ impl Renderer {
         desc.backends = wgpu::Backends::METAL | wgpu::Backends::VULKAN;
         let instance = wgpu::Instance::new(desc);
         let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let adapter = now(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,
             compatible_surface: Some(&surface),
             ..Default::default()
-        }))
+        }))?
         .map_err(|e| e.to_string())?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = now(adapter.request_device(&wgpu::DeviceDescriptor {
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
-        }))
+        }))?
         .map_err(|e| e.to_string())?;
 
         // Blend in gamma space, as other terminals do; sRGB blending makes light text look thin.

@@ -5,7 +5,7 @@ use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
-use objc2_app_kit::{NSView, NSWindow, NSWindowOrderingMode};
+use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSView, NSWindow, NSWindowOrderingMode};
 use objc2_foundation::{NSBundle, NSString};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -60,6 +60,34 @@ pub fn groups(windows: &[&Window]) -> Vec<Vec<usize>> {
         groups.push(group);
     }
     groups
+}
+
+/// The system clipboard, with the same calls as arboard's so main.rs does not care which it has.
+pub struct Clipboard;
+
+impl Clipboard {
+    pub fn new() -> Result<Self, String> {
+        Ok(Clipboard)
+    }
+
+    pub fn set_text(&mut self, text: String) -> Result<(), String> {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        // SAFETY: a static string constant of AppKit.
+        let kind = unsafe { NSPasteboardTypeString };
+        // The pasteboard has to be cleared before new contents are written.
+        pasteboard.clearContents();
+        match pasteboard.setString_forType(&NSString::from_str(&text), kind) {
+            true => Ok(()),
+            false => Err("the pasteboard refused the text".into()),
+        }
+    }
+
+    pub fn get_text(&mut self) -> Result<String, String> {
+        // SAFETY: a static string constant of AppKit.
+        let kind = unsafe { NSPasteboardTypeString };
+        let text = NSPasteboard::generalPasteboard().stringForType(kind);
+        text.map(|text| text.to_string()).ok_or_else(|| "no text on the pasteboard".into())
+    }
 }
 
 // Nothing else references the framework, and the classes below are looked up by name.

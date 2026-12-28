@@ -24,7 +24,11 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersKeyState;
 use winit::window::{Window, WindowId};
 
+#[cfg(not(target_os = "macos"))]
+use arboard::Clipboard;
 use config::{Config, Launch, Theme};
+#[cfg(target_os = "macos")]
+use mac::Clipboard;
 use render::Renderer;
 use restore::Saver;
 use session::{Notice, Session, Spawn};
@@ -62,7 +66,7 @@ struct App {
     renderer: Option<Renderer>,
     tabs: HashMap<WindowId, Tab>,
     proxy: EventLoopProxy<UserEvent>,
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Option<Clipboard>,
 }
 
 impl App {
@@ -425,6 +429,22 @@ impl ApplicationHandler<UserEvent> for App {
     }
 }
 
+struct StderrLog;
+
+impl log::Log for StderrLog {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Error
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("kubbur: {}: {}", record.target(), record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
 const HELP: &str = "\
 kubbur [DIR]             open a window, optionally in DIR
 kubbur --launch NAME     open ~/.config/kubbur/launch/NAME.toml
@@ -432,7 +452,10 @@ kubbur --print-config    print the default config
 kubbur --version";
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("error")).init();
+    // Errors of our own and of wgpu, winit and the terminal core go to stderr.
+    if log::set_logger(&StderrLog).is_ok() {
+        log::set_max_level(log::LevelFilter::Error);
+    }
 
     let fail = |message: String| -> ! {
         eprintln!("kubbur: {message}");
@@ -483,7 +506,7 @@ fn main() {
         renderer: None,
         tabs: HashMap::new(),
         proxy: event_loop.create_proxy(),
-        clipboard: arboard::Clipboard::new().ok(),
+        clipboard: Clipboard::new().ok(),
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         fail(e.to_string());
