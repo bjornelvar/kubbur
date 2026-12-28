@@ -12,7 +12,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::grid::{Dimensions, GridCell, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
@@ -258,6 +258,16 @@ impl State {
         self.changes += 1;
     }
 
+    /// Many prompts begin with a blank line, to stand apart from what is above. At the top of the
+    /// screen there is nothing above, so the prompt goes there instead.
+    fn close_gap(&mut self) {
+        let grid = self.term.grid();
+        let top = &grid[Line(0)];
+        if grid.cursor.point == Point::new(Line(1), Column(0)) && (0..grid.columns()).all(|c| top[Column(c)].is_empty()) {
+            self.term.goto(0, 0);
+        }
+    }
+
     fn mark(&mut self, mark: Mark) {
         // A prompt or command starting ends whatever frame was being drawn, and the text
         // before the mark must be on the grid first or the tag lands on the wrong cells.
@@ -268,6 +278,7 @@ impl State {
         }
         match mark {
             Mark::PromptStart(source) => {
+                self.close_gap();
                 self.input = (self.blocks.begin(source), 0);
                 self.set_tag(Some(self.input));
             },

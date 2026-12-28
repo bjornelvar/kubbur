@@ -695,6 +695,21 @@ fn a_tab_is_on_the_machine_for_as_long_as_ssh_runs() {
 }
 
 #[test]
+fn a_blank_line_from_the_prompt_is_not_left_on_top() {
+    const PROMPT: &str = "\x1b]133;A;kubbur=local\x07% ";
+    let row = |before: &str| {
+        let (mut state, _sent) = bare_state();
+        state.advance(format!("{before}{PROMPT}").as_bytes());
+        state.term.grid().cursor.point.line.0
+    };
+    // A new window, and after `clear`.
+    assert_eq!((row("\r\n"), row("abc\r\n\x1b[H\x1b[2J\r\n")), (0, 0));
+    // Not what stands below something, or was asked for.
+    assert_eq!((row(""), row("a\r\n"), row("a\r\n\r\n"), row("\r\n\r\n\r\n")), (0, 1, 2, 3));
+    assert_eq!(row("\x1b[41m \x1b[0m\r\n"), 1);
+}
+
+#[test]
 fn a_password_prompt_is_noticed() {
     let shell = Shell::start("password", "", "", &[]);
     shell.wait_prompt(0);
