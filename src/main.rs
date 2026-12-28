@@ -205,6 +205,7 @@ impl App {
 
     /// `restored` is a saved session: a folder that is gone is no news then.
     fn launch(&mut self, event_loop: &ActiveEventLoop, launch: Launch, restored: bool) {
+        let mut front = None;
         for window in launch.windows {
             let mut first = None;
             let mut last = None;
@@ -220,6 +221,11 @@ impl App {
             if let Some(tab) = first.and_then(|id| self.tabs.get(&id)) {
                 tab.window.focus_window();
             }
+            front = front.or(first);
+        }
+        // Windows open on top of each other, and the first has the word of the day.
+        if let Some(tab) = front.and_then(|id| self.tabs.get(&id)) {
+            tab.window.focus_window();
         }
     }
 

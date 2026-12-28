@@ -45,7 +45,7 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 
 - `ssh HOST`: the background and title bar change, and change back at `exit` and when the connection drops.
 - `/update` from an older release: installs, and `y` restarts Kubbur with the same tabs and without the grey line.
-- Word of the day: in the first tab at every start, in front after the tabs are restored, and a new one the
+- Word of the day: in the first tab at every start, in front after the tabs are restored, also with several windows, and a new one the
   next day in a Kubbur that was left open. No "Last login" in any tab.
 - The font is JetBrains Mono without having it installed (it is inside the app); bold and italic
   too: `printf '\e[1mbold \e[0;3mitalic \e[1;3mboth\e[0m\n'`. Under `cargo run` it is Menlo unless installed.
