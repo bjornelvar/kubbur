@@ -303,13 +303,18 @@ pub fn copy_text<T>(term: &Term<T>, block: &Block) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
+/// One of the private characters that Nerd Fonts keep their icons in.
+pub fn is_icon(c: char) -> bool {
+    matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}')
+}
+
 /// Text off the screen without the icons `eza` and prompts print, nor the space after each. They are
 /// private characters of Nerd Fonts, and mean nothing or show as boxes where they are pasted.
 pub fn without_icons(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        if matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}') {
+        if is_icon(c) {
             chars.next_if_eq(&' ');
         } else {
             out.push(c);

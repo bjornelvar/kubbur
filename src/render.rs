@@ -10,6 +10,7 @@ use crossfont::{
 use unicode_width::UnicodeWidthChar;
 use winit::window::Window;
 
+use crate::blocks::is_icon;
 use crate::config::{Font, Rgb};
 use crate::gpu::{Gpu, Quad};
 pub use crate::gpu::Target;
@@ -237,11 +238,7 @@ impl Renderer {
     }
 
     fn rasterize(&mut self, (character, font_key, size): (char, FontKey, Size)) -> Option<Glyph> {
-        let (image, missing) = match self.rasterizer.get_glyph(GlyphKey { character, font_key, size }) {
-            Ok(image) => (image, false),
-            Err(FontError::MissingGlyph(image)) => (image, true),
-            Err(_) => return None,
-        };
+        let (image, missing) = image(&mut self.rasterizer, character, font_key, size)?;
         let (width, height) = (image.width.max(0) as u32, image.height.max(0) as u32);
         if width == 0 || height == 0 || width > self.atlas_size || height > self.atlas_size {
             return None;
@@ -306,6 +303,28 @@ impl Renderer {
     }
 }
 
+/// The picture of a character, and whether it is only the font's stand-in box.
+fn image(rasterizer: &mut Rasterizer, character: char, font_key: FontKey, size: Size) -> Option<(RasterizedGlyph, bool)> {
+    let mut fonts = [Some(font_key), None];
+    if is_icon(character) {
+        fonts[1] = rasterizer.load_font(&FontDesc::new("Symbols Nerd Font", Style::Specific("Regular".into())), size).ok();
+        // First, as some of the Mac's own fonts have other signs in the same places. Not for
+        // the prompt separators, which a text font that has them fits to the cell.
+        if !matches!(character, '\u{e0a0}'..='\u{e0d7}') {
+            fonts.reverse();
+        }
+    }
+    let mut stand_in = None;
+    for font_key in fonts.into_iter().flatten() {
+        match rasterizer.get_glyph(GlyphKey { character, font_key, size }) {
+            Ok(image) => return Some((image, false)),
+            Err(FontError::MissingGlyph(image)) => stand_in = Some((image, true)),
+            Err(_) => {},
+        }
+    }
+    stand_in
+}
+
 /// Masks go into the alpha channel; colour glyphs are already premultiplied.
 fn rgba(image: &RasterizedGlyph) -> (Vec<u8>, bool) {
     match &image.buffer {
@@ -353,4 +372,48 @@ fn block_element(frame: &mut Frame, m: &Metrics, x: f32, y: f32, c: char, color:
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The app bundle does this for the real thing.
+    #[cfg(target_os = "macos")]
+    fn register(font: &str) {
+        use std::ffi::c_void;
+        #[link(name = "CoreText", kind = "framework")]
+        unsafe extern "C" {
+            fn CFURLCreateFromFileSystemRepresentation(allocator: *const c_void, path: *const u8, len: isize, directory: u8) -> *const c_void;
+            fn CTFontManagerRegisterFontsForURL(url: *const c_void, scope: u32, error: *mut c_void) -> bool;
+        }
+        let path = format!("{}/assets/fonts/{font}", env!("CARGO_MANIFEST_DIR"));
+        unsafe {
+            let url = CFURLCreateFromFileSystemRepresentation(std::ptr::null(), path.as_ptr(), path.len() as isize, 0);
+            // 1: for this process only.
+            CTFontManagerRegisterFontsForURL(url, 1, std::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn icons_are_drawn() {
+        #[cfg(target_os = "macos")]
+        {
+            register("JetBrainsMono-Regular.ttf");
+            register("SymbolsNerdFont-Regular.ttf");
+        }
+        let mut rasterizer = Rasterizer::new().unwrap();
+        let size = Size::new(26.0);
+        let mut load = |family: &str| rasterizer.load_font(&FontDesc::new(family, Style::Specific("Regular".into())), size).unwrap();
+        let (text, icons) = (load("JetBrains Mono"), load("Symbols Nerd Font"));
+        let mut own = |character, font_key| rgba(&rasterizer.get_glyph(GlyphKey { character, font_key, size }).unwrap());
+        // What `eza` prints for a folder, .gitignore and a lock file, a sign that the Mac's Hiragino
+        // Sans has something else for, and a prompt separator, which the text font has itself.
+        let expected = [('\u{e5ff}', icons), ('\u{f02a2}', icons), ('\u{e672}', icons), ('\u{e76c}', icons), ('\u{e0b0}', text), ('a', text)]
+            .map(|(c, font)| (c, own(c, font)));
+        for (c, pixels) in expected {
+            let (image, missing) = image(&mut rasterizer, c, text, size).unwrap();
+            assert!(!missing && rgba(&image) == pixels, "{c:?}, missing: {missing}");
+        }
+    }
 }

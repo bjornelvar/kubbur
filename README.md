@@ -149,5 +149,6 @@ The container runs a Linux build. It has no native tabs; each tab is a window.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). JetBrains Mono, which comes along, is under the
-[Open Font License](assets/fonts/OFL.txt).
+MIT, see [LICENSE](LICENSE). Two fonts come along: JetBrains Mono, under the
+[Open Font License](assets/fonts/OFL.txt), and Symbols Nerd Font, for the icons `eza` and
+prompts print, under [MIT](assets/fonts/NerdFonts-LICENSE.txt).

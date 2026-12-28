@@ -17,9 +17,7 @@ lookup; no chat, nothing more of it. README.md lists the features, keys and layo
 What is left:
 
 1. The ssh tests with bash skip themselves on a Mac, which has bash 3.2. `brew install bash` runs them.
-2. The user's `ls` is an alias for `eza --icons=auto`; its icons need a Nerd Font to show. The copy
-   leaves them out.
-3. The rest of the list. Most at risk: notifications from an ad-hoc signed app, the Option key
+2. The rest of the list. Most at risk: notifications from an ad-hoc signed app, the Option key
    and dead keys on an Icelandic layout, saved tabs after Cmd+Q and after dragging a tab out.
 
 ## Working on the Mac
