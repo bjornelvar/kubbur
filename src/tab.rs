@@ -19,6 +19,7 @@ use winit::window::Window;
 use crate::blocks::{self, Block};
 use crate::config::{self, Config, Rgb, Theme};
 use crate::keys;
+use crate::notify::{self, Note};
 use crate::render::{Face, Frame, Metrics, Renderer, Target};
 use crate::search::Search;
 use crate::session::{Listener, Session, Size, State};
@@ -76,6 +77,8 @@ pub struct Tab {
     fixed_title: Option<String>,
     program_title: Option<String>,
     shown_title: String,
+    /// "*" or "!" in front of the title while a slow command's end has gone unseen.
+    unseen: Option<char>,
     pub mods: ModifiersState,
     mouse: Mouse,
     overlay: Option<Overlay>,
@@ -111,6 +114,7 @@ impl Tab {
             fixed_title: title,
             program_title: None,
             shown_title: String::new(),
+            unseen: None,
             mods: ModifiersState::empty(),
             mouse: Mouse::default(),
             overlay: None,
@@ -166,6 +170,7 @@ impl Tab {
             Err(e) => self.notice(e),
         }
         self.padding = padding(config, &self.window);
+        self.session.state.lock().notify_after = notify::threshold(config);
         self.fit(self.window.inner_size());
     }
 
@@ -173,6 +178,9 @@ impl Tab {
 
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
+        if focused && self.unseen.take().is_some() {
+            self.update_title();
+        }
         let mode = {
             let mut state = self.session.state.lock();
             state.term.is_focused = focused;
@@ -203,10 +211,24 @@ impl Tab {
             let state = self.session.state.lock();
             title(&state, self.fixed_title.as_deref(), self.program_title.as_deref())
         };
+        let title = match self.unseen {
+            Some(mark) => format!("{mark} {title}"),
+            None => title,
+        };
         if title != self.shown_title {
             self.window.set_title(&title);
             self.shown_title = title;
         }
+    }
+
+    /// A slow command ended. Marks the title and returns true when nobody is looking at this tab.
+    pub fn finished(&mut self, note: &Note) -> bool {
+        if self.focused {
+            return false;
+        }
+        self.unseen = Some(if note.failed { '!' } else { '*' });
+        self.update_title();
+        true
     }
 
     pub fn term_event(&mut self, event: TermEvent, theme: &Theme) -> Option<Action> {
@@ -1195,7 +1217,7 @@ fn annotation(block: &Block, selected: bool) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("  "))
 }
 
-fn format_duration(d: Duration) -> String {
+pub fn format_duration(d: Duration) -> String {
     let s = d.as_secs();
     match s {
         0 => format!("{}ms", d.as_millis()),

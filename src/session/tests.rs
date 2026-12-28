@@ -1,5 +1,6 @@
 //! Drives a real zsh through a real PTY.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use alacritty_terminal::index::Line;
@@ -11,6 +12,7 @@ const SIZE: Size = Size { columns: 60, rows: 12 };
 
 struct Shell {
     session: Session,
+    notes: Arc<Mutex<Vec<Note>>>,
 }
 
 impl Shell {
@@ -25,8 +27,16 @@ impl Shell {
         config.shell.program = "/usr/bin/env".into();
         config.shell.args = vec![format!("HOME={}", home.display()), "zsh".into(), "-i".into()];
         let run = run.iter().map(|s| s.to_string()).collect();
+        config.notify_after = 1;
         let spawn = Spawn { size: SIZE, cell: (8, 16), dir: Some(home), run };
-        Self { session: Session::spawn(&config, spawn, |_| {}).unwrap() }
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let sink = notes.clone();
+        let notify = move |notice| {
+            if let Notice::Finished(note) = notice {
+                sink.lock().unwrap().push(note);
+            }
+        };
+        Self { session: Session::spawn(&config, spawn, notify).unwrap(), notes }
     }
 
     fn wait(&self, what: &str, ready: impl Fn(&State) -> bool) {
@@ -292,4 +302,31 @@ fn launch_commands_continue_inside_ssh() {
     let shell = with_ssh_and_launch("ssh-launch", "/bin/bash", "PS1='far% '", &["ssh pi", "echo on ${PWD##*/}"]);
     shell.wait_prompt(2);
     assert_eq!(command(&shell, 1), ("echo on ${PWD##*/}".into(), Some(0), "on far".into()));
+}
+
+#[test]
+fn slow_commands_are_announced_once() {
+    let shell = Shell::start("notes", "", "", &[]);
+    shell.wait_prompt(0);
+    shell.run("echo quick", 1);
+    shell.run("sleep 1.1", 2);
+    shell.run("sleep 1.1; (exit 4)", 3);
+    shell.run("(exit 5)", 4);
+    let notes = shell.notes.lock().unwrap();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_eq!((notes[0].title.as_str(), notes[0].failed), ("sleep 1.1", false));
+    assert!(notes[0].body.starts_with("Done in 1.1"), "{}", notes[0].body);
+    assert!(notes[1].failed && notes[1].body.starts_with("Failed with exit 4 after 1.1"), "{}", notes[1].body);
+}
+
+#[test]
+fn ending_an_ssh_session_is_not_announced() {
+    let shell = with_ssh("ssh-notes", "/bin/bash", "PS1='far% '");
+    shell.run("ssh pi", 1);
+    shell.run("sleep 1.1", 2);
+    // The session has run longer than the threshold by now; the command inside counts, ssh does not.
+    shell.run("exit", 3);
+    let notes = shell.notes.lock().unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].title, "sleep 1.1");
 }

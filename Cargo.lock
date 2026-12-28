@@ -762,6 +762,7 @@ dependencies = [
  "alacritty_terminal",
  "arboard",
  "base64",
+ "block2 0.6.2",
  "bytemuck",
  "crossfont",
  "env_logger",

@@ -78,32 +78,36 @@ impl Blocks {
         }
     }
 
-    pub fn finish_command(&mut self, exit: Option<i32>, source: Source) {
+    /// Returns the block that just ended, unless it was the session itself (see below).
+    pub fn finish_command(&mut self, exit: Option<i32>, source: Source) -> Option<u64> {
         let last = self.next.wrapping_sub(1);
         match self.parent {
             // The nested shell is gone, and with it whatever it was running ("exit", say).
+            // Nobody needs telling that a shell they were just typing into ended.
             Some(parent) if source == Source::Local => {
                 self.finish(last, None);
                 self.finish(parent, exit);
                 (self.parent, self.remote) = (None, None);
+                None
             },
             Some(_) => self.finish(last, exit),
             None if source == Source::Local => self.finish(last, exit),
             // A shell reporting status before its first prompt has not run anything yet;
             // without our own integration, though, this is the only shell there is.
-            None if self.local_seen => {},
+            None if self.local_seen => None,
             None => self.finish(last, exit),
         }
     }
 
-    fn finish(&mut self, id: u64, exit: Option<i32>) {
-        if let Some(block) = self.get_mut(id)
-            && let Some(started) = block.started
-            && block.duration.is_none()
-        {
-            block.duration = Some(started.elapsed());
-            block.exit = exit;
+    fn finish(&mut self, id: u64, exit: Option<i32>) -> Option<u64> {
+        let block = self.get_mut(id)?;
+        let started = block.started?;
+        if block.duration.is_some() {
+            return None;
         }
+        block.duration = Some(started.elapsed());
+        block.exit = exit;
+        Some(id)
     }
 
     /// The running command whose shell we are inside of, such as `ssh pi`.

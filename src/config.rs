@@ -14,6 +14,8 @@ pub struct Config {
     pub scrollback: usize,
     /// "none", "left", "right" or "both".
     pub option_as_alt: String,
+    /// Seconds a command must have run for its end to be announced when its tab is not in front. 0 is off.
+    pub notify_after: u64,
     pub font: Font,
     pub window: Window,
     pub shell: Shell,
@@ -27,6 +29,7 @@ impl Default for Config {
             theme: "kubbur".into(),
             scrollback: 10_000,
             option_as_alt: "none".into(),
+            notify_after: 10,
             font: Font::default(),
             window: Window::default(),
             shell: Shell::default(),

@@ -4,6 +4,7 @@ mod config;
 mod keys;
 #[cfg(target_os = "macos")]
 mod mac;
+mod notify;
 mod osc;
 mod render;
 mod search;
@@ -301,6 +302,18 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Session(id, Notice::Changed) => {
                 if let Some(tab) = self.tabs.get_mut(&id) {
                     tab.session_changed();
+                }
+            },
+            UserEvent::Session(id, Notice::Finished(note)) => {
+                if self.tabs.get_mut(&id).is_some_and(|tab| tab.finished(&note)) {
+                    #[cfg(target_os = "macos")]
+                    if mac::notify(&note.title, &note.body) {
+                        return;
+                    }
+                    // No system notification (Linux, or not run from an app bundle): bounce the Dock icon.
+                    if let Some(tab) = self.tabs.get(&id) {
+                        tab.window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+                    }
                 }
             },
             UserEvent::Session(id, Notice::Term(event)) => {

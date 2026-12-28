@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::grid::Dimensions;
@@ -20,6 +20,7 @@ use alacritty_terminal::vte::ansi::Processor;
 
 use crate::blocks::{self, Blocks};
 use crate::config::{self, Config};
+use crate::notify::{self, Note};
 use crate::osc::{Mark, Scanner, Segment};
 
 /// Bytes parsed per lock, so a flood of output cannot starve drawing.
@@ -29,6 +30,8 @@ const READ_SIZE: usize = 64 * 1024;
 pub enum Notice {
     Changed,
     Exited,
+    /// A command that ran long enough to announce has ended.
+    Finished(Note),
     Term(Event),
 }
 
@@ -81,6 +84,9 @@ pub struct State {
     pub cwd: Option<PathBuf>,
     /// Counts every change to the screen or scrollback, so search knows when to rescan.
     pub changes: u64,
+    /// Commands at least this slow are reported with `Notice::Finished`.
+    pub notify_after: Option<Duration>,
+    notify: Arc<NotifyFn>,
     parser: Processor,
     scanner: Scanner,
     /// Launch-config commands, typed one per prompt.
@@ -94,12 +100,15 @@ pub struct State {
 impl State {
     fn new(size: Size, scrollback: usize, listener: Listener, queued: Vec<String>) -> Self {
         let writer = listener.writer.clone();
+        let notify = listener.notify.clone();
         let config = term::Config { scrolling_history: scrollback, ..Default::default() };
         Self {
             term: Term::new(config, &size, listener),
             blocks: Blocks::default(),
             cwd: None,
             changes: 0,
+            notify_after: None,
+            notify,
             parser: Processor::new(),
             scanner: Scanner::default(),
             queued: queued.into(),
@@ -157,7 +166,12 @@ impl State {
             },
             Mark::CommandEnd(exit, source) => {
                 self.set_tag(None);
-                self.blocks.finish_command(exit, source);
+                // Costs a clone of the command per finished command, and only when slow enough.
+                let id = self.blocks.finish_command(exit, source);
+                let note = id.and_then(|id| self.blocks.get(id)).zip(self.notify_after);
+                if let Some(note) = note.and_then(|(block, min)| notify::describe(block, min)) {
+                    (self.notify)(Notice::Finished(note));
+                }
             },
             Mark::Cwd(path) => self.cwd = Some(path),
         }
@@ -217,7 +231,8 @@ impl Session {
         })?;
 
         let listener = Listener { writer: writer.clone(), notify: notify.clone() };
-        let state = State::new(spawn.size, config.scrollback, listener, spawn.run);
+        let mut state = State::new(spawn.size, config.scrollback, listener, spawn.run);
+        state.notify_after = notify::threshold(config);
         let state = Arc::new(FairMutex::new(state));
         let changed = Arc::new(AtomicBool::new(false));
         let source = pty.file().try_clone()?;
