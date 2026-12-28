@@ -2,13 +2,26 @@
 # Build Kubbur.app and, with --install, copy it to /Applications. Run on the Mac.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+fail() { echo "bundle.sh: $*" >&2; exit 1; }
+[[ $(uname) == Darwin ]] || fail "this builds the Mac app, so run it on a Mac."
+# rustup puts cargo here, but only shells opened after that know.
+PATH="$PATH:$HOME/.cargo/bin"
+xcode-select -p >/dev/null 2>&1 || fail "the Xcode command line tools are missing. Run: xcode-select --install"
+command -v cargo >/dev/null || fail "Rust is missing. Get it from https://rustup.rs and run this again."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 # The build number counts commits, so every commit is a new build. A + after the commit means
 # there were changes on top that are not committed.
-build=$(git rev-list --count HEAD)
-commit=$(git describe --always --exclude '*' --dirty=+)
-export KUBBUR_VERSION="$version build $build ($(git rev-parse --abbrev-ref HEAD) $commit)"
-cargo build --release
+if [[ -e .git ]]; then
+  build=$(git rev-list --count HEAD)
+  commit=$(git describe --always --exclude '*' --dirty=+)
+  export KUBBUR_VERSION="$version build $build ($(git rev-parse --abbrev-ref HEAD) $commit)"
+else
+  # Downloaded as a zip.
+  build=0
+  export KUBBUR_VERSION="$version"
+fi
+# --locked: exactly the crates this was tested with.
+cargo build --release --locked
 app=dist/Kubbur.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -36,7 +49,14 @@ PLIST
 codesign --force --options runtime --sign - "$app"
 echo "Built $app, $KUBBUR_VERSION"
 if [[ "${1:-}" == --install ]]; then
-  rm -rf /Applications/Kubbur.app
-  cp -R "$app" /Applications/
-  echo "Installed /Applications/Kubbur.app"
+  # Without admin rights there is still your own Applications folder.
+  to=/Applications
+  [[ -w $to ]] || to=$HOME/Applications
+  mkdir -p "$to"
+  # Copied next to the old one first, so a full disk does not leave you with none.
+  rm -rf "$to/.Kubbur.new"
+  cp -R "$app" "$to/.Kubbur.new"
+  rm -rf "$to/Kubbur.app"
+  mv "$to/.Kubbur.new" "$to/Kubbur.app"
+  echo "Installed $to/Kubbur.app. If Kubbur is open, quit it to get the new one."
 fi

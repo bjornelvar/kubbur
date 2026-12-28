@@ -142,6 +142,7 @@ fn poke_op(op: usize, rng: &mut Rng, state: &mut State, search: &mut Search) {
                 assert!(r.start <= r.end || r.output > r.end, "{r:?}");
             }
             let _ = blocks::output_text(&state.term, id);
+            let _ = state.blocks.get(id).and_then(|block| blocks::copy_text(&state.term, block));
         },
         2 => {
             let l = line(rng);

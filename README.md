@@ -5,10 +5,14 @@ network code.
 
 ## Install (on the Mac)
 
-Needs Rust ([rustup.rs](https://rustup.rs)) and the Xcode command line tools
-(`xcode-select --install`).
+Needs macOS 12 or later, Rust 1.88 or later ([rustup.rs](https://rustup.rs); `rustup update` if
+yours is older) and the Xcode command line tools (`xcode-select --install`). In the folder with
+this file:
 
     ./scripts/bundle.sh --install     # builds and copies Kubbur.app to /Applications
+
+It says what is missing if something is. Without admin rights the app goes to `~/Applications`.
+Build it on the Mac it is for: it is not signed by Apple, so macOS blocks a copy sent from another one.
 
 To try it without installing: `cargo run --release`.
 

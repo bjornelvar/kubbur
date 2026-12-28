@@ -2,6 +2,7 @@
 name = "kubbur"
 version = "0.3.0"
 edition = "2024"
+rust-version = "1.88"
 description = "A small, fast macOS terminal with command blocks"
 
 [dependencies]
