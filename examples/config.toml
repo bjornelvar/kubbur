@@ -1,0 +1,33 @@
+# ~/.config/kubbur/config.toml
+# Everything here is optional; these are the defaults. Changes are picked up
+# when you switch back to a Kubbur window.
+
+theme = "kubbur"          # kubbur, light, tokyo-night, gruvbox-dark
+scrollback = 10000
+option_as_alt = "none"    # none, left, right, both. "none" keeps Option for typing @ { [ |
+
+[font]
+family = "Menlo"
+size = 13.0
+
+[window]
+columns = 110
+rows = 32
+padding = 10
+
+[shell]
+program = ""              # empty = your login shell
+args = []
+integration = true        # blocks (zsh only)
+suggestions = true        # grey history suggestions, → to accept (zsh only)
+
+[ask]
+# Cmd+I. The question goes in on stdin and one command comes back on stdout, so
+# anything that works that way will do, e.g. ["ollama", "run", "qwen2.5-coder:3b"].
+# Use [] to turn it off.
+command = ["claude", "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"]
+
+# Override single colours of the theme:
+# [colors]
+# background = "#101214"
+# accent = "#5fa8d3"

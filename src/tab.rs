@@ -1,0 +1,1174 @@
+//! One terminal window. On macOS every tab is a real window that AppKit groups
+//! into tab bars, which is what makes tabs draggable in and out like a browser's.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::event::{Event as TermEvent, WindowSize};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb as VteRgb};
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::Window;
+
+use crate::blocks::{self, Block};
+use crate::config::{self, Config, Rgb, Theme};
+use crate::keys;
+use crate::render::{Face, Frame, Metrics, Renderer, Target};
+use crate::session::{Session, Size, State};
+
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+/// Things a tab cannot do by itself.
+pub enum Action {
+    NewTab,
+    NewWindow,
+    Close,
+    Launch(String),
+    Ask(u64, String),
+    Copy(String),
+    Paste,
+    SelectTab(usize),
+    CycleTab(bool),
+}
+
+enum Overlay {
+    Ask { input: String, reply: Reply },
+    Launch { query: String, names: Vec<String>, selected: usize },
+    Notice(String),
+}
+
+enum Reply {
+    None,
+    Waiting(u64),
+    Command(String),
+    Error(String),
+}
+
+#[derive(Default)]
+struct Mouse {
+    position: PhysicalPosition<f64>,
+    held: Option<MouseButton>,
+    selecting: bool,
+    last_click: Option<(Instant, Point)>,
+    clicks: u8,
+    last_report: Option<Point>,
+    scroll: f64,
+}
+
+pub struct Tab {
+    pub window: Arc<Window>,
+    pub session: Session,
+    target: Target,
+    metrics: Metrics,
+    size: Size,
+    padding: f32,
+    /// Size chosen with Cmd+plus/minus, on top of the configured one.
+    zoom: f32,
+    frame: Frame,
+    fixed_title: Option<String>,
+    program_title: Option<String>,
+    shown_title: String,
+    pub mods: ModifiersState,
+    mouse: Mouse,
+    overlay: Option<Overlay>,
+    asks: u64,
+    selected: Option<u64>,
+    sticky: Option<u64>,
+    preedit: String,
+    focused: bool,
+    occluded: bool,
+    close_armed: bool,
+}
+
+pub fn grid_size(window: PhysicalSize<u32>, m: &Metrics, padding: f32) -> Size {
+    let fit = |px: u32, cell: f32| ((px as f32 - 2.0 * padding) / cell).floor().max(2.0) as usize;
+    Size { columns: fit(window.width, m.cell_width), rows: fit(window.height, m.cell_height) }
+}
+
+pub fn padding(config: &Config, window: &Window) -> f32 {
+    (config.window.padding as f64 * window.scale_factor()).round() as f32
+}
+
+impl Tab {
+    pub fn new(window: Arc<Window>, target: Target, session: Session, metrics: Metrics, size: Size, padding: f32, title: Option<String>) -> Self {
+        Self {
+            window,
+            session,
+            target,
+            metrics,
+            size,
+            padding,
+            zoom: 0.0,
+            frame: Frame::default(),
+            fixed_title: title,
+            program_title: None,
+            shown_title: String::new(),
+            mods: ModifiersState::empty(),
+            mouse: Mouse::default(),
+            overlay: None,
+            asks: 0,
+            selected: None,
+            sticky: None,
+            preedit: String::new(),
+            focused: false,
+            occluded: false,
+            close_armed: false,
+        }
+    }
+
+    pub fn redraw(&self) {
+        if !self.occluded {
+            self.window.request_redraw();
+        }
+    }
+
+    pub fn notice(&mut self, text: impl Into<String>) {
+        self.overlay = Some(Overlay::Notice(text.into()));
+        self.redraw();
+    }
+
+    fn cell(&self) -> (u16, u16) {
+        (self.metrics.cell_width as u16, self.metrics.cell_height as u16)
+    }
+
+    // --- layout ------------------------------------------------------------
+
+    pub fn resized(&mut self, gpu: &Renderer, size: PhysicalSize<u32>) {
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        gpu.resize(&mut self.target, size.width, size.height);
+        self.fit(size);
+    }
+
+    fn fit(&mut self, window: PhysicalSize<u32>) {
+        let size = grid_size(window, &self.metrics, self.padding);
+        if size != self.size {
+            self.size = size;
+            self.session.resize(size, self.cell());
+        }
+        self.redraw();
+    }
+
+    /// Re-read everything that depends on the config or the display's scale.
+    pub fn refresh(&mut self, gpu: &mut Renderer, config: &Config) {
+        let points = (config.font.size + self.zoom).clamp(4.0, 100.0);
+        match gpu.metrics(points, self.window.scale_factor()) {
+            Ok(metrics) => self.metrics = metrics,
+            Err(e) => self.notice(e),
+        }
+        self.padding = padding(config, &self.window);
+        self.fit(self.window.inner_size());
+    }
+
+    // --- state from outside ------------------------------------------------
+
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+        let mode = {
+            let mut state = self.session.state.lock();
+            state.term.is_focused = focused;
+            *state.term.mode()
+        };
+        if mode.contains(TermMode::FOCUS_IN_OUT) {
+            self.session.write(if focused { &b"\x1b[I"[..] } else { &b"\x1b[O"[..] });
+        }
+        self.redraw();
+    }
+
+    pub fn set_occluded(&mut self, occluded: bool) {
+        self.occluded = occluded;
+        self.redraw();
+    }
+
+    pub fn session_changed(&mut self) {
+        if self.occluded {
+            // Nothing will draw, so acknowledge here or the next change goes unnoticed.
+            self.session.acknowledge();
+            self.update_title();
+        }
+        self.redraw();
+    }
+
+    fn update_title(&mut self) {
+        let title = {
+            let state = self.session.state.lock();
+            title(&state, self.fixed_title.as_deref(), self.program_title.as_deref())
+        };
+        if title != self.shown_title {
+            self.window.set_title(&title);
+            self.shown_title = title;
+        }
+    }
+
+    pub fn term_event(&mut self, event: TermEvent, theme: &Theme) -> Option<Action> {
+        match event {
+            TermEvent::Title(title) => self.program_title = Some(title),
+            TermEvent::ResetTitle => self.program_title = None,
+            TermEvent::ClipboardStore(_, text) => return Some(Action::Copy(text)),
+            TermEvent::ColorRequest(index, reply) => {
+                let set = self.session.state.lock().term.colors()[index];
+                let [r, g, b] = set.map(from_vte).unwrap_or_else(|| indexed(theme, index));
+                self.session.write(reply(VteRgb { r, g, b }));
+            },
+            TermEvent::TextAreaSizeRequest(reply) => {
+                let (cell_width, cell_height) = self.cell();
+                self.session.write(reply(WindowSize {
+                    num_lines: self.size.rows as u16,
+                    num_cols: self.size.columns as u16,
+                    cell_width,
+                    cell_height,
+                }));
+            },
+            TermEvent::Bell if !self.focused => {
+                self.window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+            },
+            _ => {},
+        }
+        self.update_title();
+        None
+    }
+
+    pub fn answered(&mut self, id: u64, result: Result<String, String>) {
+        if let Some(Overlay::Ask { reply, .. }) = &mut self.overlay
+            && matches!(reply, Reply::Waiting(waiting) if *waiting == id)
+        {
+            *reply = match result {
+                Ok(command) => Reply::Command(command),
+                Err(e) => Reply::Error(e),
+            };
+            self.redraw();
+        }
+    }
+
+    /// Ask once before closing on top of a running command.
+    pub fn may_close(&mut self) -> bool {
+        let running = {
+            let state = self.session.state.lock();
+            state.blocks.last().filter(|b| b.is_running()).map(program_name)
+        };
+        match running {
+            Some(name) if !self.close_armed => {
+                self.notice(format!("{name} is still running. Close again to end it."));
+                self.close_armed = true;
+                false
+            },
+            _ => true,
+        }
+    }
+
+    pub fn directory(&self) -> Option<std::path::PathBuf> {
+        self.session.state.lock().cwd.clone()
+    }
+
+    // --- keyboard ----------------------------------------------------------
+
+    pub fn key(&mut self, event: &KeyEvent, config: &Config, gpu: &mut Renderer) -> Option<Action> {
+        if event.state != ElementState::Pressed {
+            return None;
+        }
+        if self.mods.super_key() {
+            return self.shortcut(&event.logical_key, config, gpu);
+        }
+        if self.mods.control_key() && event.logical_key == Key::Named(NamedKey::Tab) {
+            return Some(Action::CycleTab(!self.mods.shift_key()));
+        }
+        if matches!(event.logical_key, Key::Named(NamedKey::Shift | NamedKey::Control | NamedKey::Alt | NamedKey::Super)) {
+            return None;
+        }
+        self.close_armed = false;
+        if let Some(Overlay::Notice(_)) = self.overlay {
+            self.overlay = None;
+            self.redraw();
+        }
+        if self.overlay.is_some() {
+            return self.overlay_key(event);
+        }
+        if self.selected.is_some() && event.logical_key == Key::Named(NamedKey::Escape) {
+            self.selected = None;
+            self.redraw();
+            return None;
+        }
+
+        let meta = !cfg!(target_os = "macos") || config.option_as_alt != "none";
+        let mode = *self.session.state.lock().term.mode();
+        let bytes = keys::encode(&event.logical_key, event.text.as_deref(), self.mods, meta, mode)?;
+        self.input(bytes);
+        None
+    }
+
+    fn input(&mut self, bytes: Vec<u8>) {
+        self.selected = None;
+        {
+            let mut state = self.session.state.lock();
+            state.term.selection = None;
+            state.term.scroll_display(Scroll::Bottom);
+        }
+        self.session.write(bytes);
+        self.redraw();
+    }
+
+    fn shortcut(&mut self, key: &Key, config: &Config, gpu: &mut Renderer) -> Option<Action> {
+        let shift = self.mods.shift_key();
+        match key {
+            Key::Named(NamedKey::ArrowUp) => self.select_neighbour(true),
+            Key::Named(NamedKey::ArrowDown) => self.select_neighbour(false),
+            Key::Named(NamedKey::ArrowLeft) if self.mods.alt_key() => return Some(Action::CycleTab(false)),
+            Key::Named(NamedKey::ArrowRight) if self.mods.alt_key() => return Some(Action::CycleTab(true)),
+            // The usual macOS line-editing keys, as their readline equivalents.
+            Key::Named(NamedKey::ArrowLeft) if self.overlay.is_none() => self.input(b"\x01".to_vec()),
+            Key::Named(NamedKey::ArrowRight) if self.overlay.is_none() => self.input(b"\x05".to_vec()),
+            Key::Named(NamedKey::Backspace) => match &mut self.overlay {
+                Some(Overlay::Ask { input: text, .. } | Overlay::Launch { query: text, .. }) => {
+                    text.clear();
+                    self.redraw();
+                },
+                _ => self.input(b"\x15".to_vec()),
+            },
+            Key::Character(c) => match c.to_lowercase().as_str() {
+                "t" => return Some(Action::NewTab),
+                "n" => return Some(Action::NewWindow),
+                "w" => return Some(Action::Close),
+                "c" => return self.copy(shift).map(Action::Copy),
+                "v" => return Some(Action::Paste),
+                "k" => self.clear(),
+                "i" => self.toggle_ask(config),
+                "p" => self.toggle_launch(),
+                "+" | "=" => self.set_zoom(self.zoom + 1.0, config, gpu),
+                "-" => self.set_zoom(self.zoom - 1.0, config, gpu),
+                "0" => self.set_zoom(0.0, config, gpu),
+                digit if digit.len() == 1 && ("1"..="9").contains(&digit) => {
+                    return Some(Action::SelectTab(digit.parse::<usize>().unwrap() - 1));
+                },
+                _ => {},
+            },
+            _ => {},
+        }
+        None
+    }
+
+    fn set_zoom(&mut self, zoom: f32, config: &Config, gpu: &mut Renderer) {
+        self.zoom = zoom.clamp(4.0 - config.font.size, 60.0);
+        self.refresh(gpu, config);
+    }
+
+    /// Clear scrollback and screen, keeping the current prompt.
+    fn clear(&mut self) {
+        let clear_screen = {
+            let mut state = self.session.state.lock();
+            state.term.grid_mut().clear_history();
+            state.blocks.at_prompt() || state.blocks.last().is_none()
+        };
+        self.selected = None;
+        if clear_screen {
+            // Let the shell redraw its own prompt. Its "clear" scrolls the old screen into
+            // history, so ask for that to be dropped as well once it arrives.
+            self.session.state.lock().drop_history_on_clear();
+            self.session.write(&b"\x0c"[..]);
+        }
+        self.redraw();
+    }
+
+    fn copy(&mut self, command: bool) -> Option<String> {
+        let state = self.session.state.lock();
+        if let Some(text) = state.term.selection_to_string().filter(|t| !t.is_empty()) {
+            return Some(text);
+        }
+        let id = self.selected?;
+        if command {
+            state.blocks.get(id)?.command.clone()
+        } else {
+            blocks::output_text(&state.term, id)
+        }
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        let line = || text.lines().next().unwrap_or("").chars().filter(|c| !c.is_control());
+        match &mut self.overlay {
+            Some(Overlay::Ask { input, reply }) => {
+                input.extend(line());
+                *reply = Reply::None;
+                self.redraw();
+            },
+            Some(Overlay::Launch { query, .. }) => {
+                query.extend(line());
+                self.redraw();
+            },
+            _ => {
+                let mode = *self.session.state.lock().term.mode();
+                self.input(keys::paste(text, mode));
+            },
+        }
+    }
+
+    pub fn ime_commit(&mut self, text: &str) {
+        self.preedit.clear();
+        match &self.overlay {
+            Some(Overlay::Ask { .. } | Overlay::Launch { .. }) => self.paste(text),
+            _ => self.input(text.as_bytes().to_vec()),
+        }
+    }
+
+    pub fn ime_preedit(&mut self, text: String) {
+        self.preedit = text;
+        self.redraw();
+    }
+
+    // --- blocks ------------------------------------------------------------
+
+    fn select_neighbour(&mut self, back: bool) {
+        let mut state = self.session.state.lock();
+        if state.alt_screen() {
+            return;
+        }
+        let State { term, blocks, .. } = &mut *state;
+        self.selected = blocks::neighbour(term, blocks, self.selected, back);
+        term.selection = None;
+        match self.selected.and_then(|id| blocks::range(term, id)) {
+            Some(range) => {
+                // Prefer showing the end too, but never at the cost of the command itself.
+                term.scroll_to_point(Point::new(range.end, Column(0)));
+                term.scroll_to_point(Point::new(range.start, Column(0)));
+            },
+            None => term.scroll_display(Scroll::Bottom),
+        }
+        drop(state);
+        self.redraw();
+    }
+
+    // --- overlays ----------------------------------------------------------
+
+    fn toggle_ask(&mut self, config: &Config) {
+        self.overlay = match self.overlay {
+            Some(Overlay::Ask { .. }) => None,
+            _ if config.ask.command.is_empty() => {
+                Some(Overlay::Notice("Ask is turned off (ask.command in config.toml).".into()))
+            },
+            _ => Some(Overlay::Ask { input: String::new(), reply: Reply::None }),
+        };
+        self.redraw();
+    }
+
+    fn toggle_launch(&mut self) {
+        self.overlay = match self.overlay {
+            Some(Overlay::Launch { .. }) => None,
+            _ => match config::launch_names() {
+                names if names.is_empty() => {
+                    Some(Overlay::Notice("No launch configs in ~/.config/kubbur/launch yet.".into()))
+                },
+                names => Some(Overlay::Launch { query: String::new(), names, selected: 0 }),
+            },
+        };
+        self.redraw();
+    }
+
+    fn overlay_key(&mut self, event: &KeyEvent) -> Option<Action> {
+        self.redraw();
+        let key = match &event.logical_key {
+            Key::Named(key) => Some(*key),
+            _ => None,
+        };
+        if key == Some(NamedKey::Escape) {
+            self.overlay = None;
+            return None;
+        }
+        let typed: String = match key {
+            None | Some(NamedKey::Space) if !self.mods.control_key() => {
+                event.text.as_deref().unwrap_or("").chars().filter(|c| !c.is_control()).collect()
+            },
+            _ => String::new(),
+        };
+
+        match self.overlay.as_mut()? {
+            Overlay::Ask { input, reply } => match key {
+                Some(NamedKey::Enter) => match reply {
+                    Reply::Command(command) => {
+                        let command = std::mem::take(command);
+                        self.overlay = None;
+                        let (at_prompt, alt) = {
+                            let state = self.session.state.lock();
+                            (state.blocks.at_prompt() || state.blocks.last().is_none(), state.alt_screen())
+                        };
+                        if at_prompt && !alt {
+                            self.paste(&command);
+                        } else {
+                            self.notice("Copied. Paste it when you are back at a prompt.");
+                            return Some(Action::Copy(command));
+                        }
+                    },
+                    Reply::Waiting(_) => {},
+                    _ if input.trim().is_empty() => {},
+                    _ => {
+                        self.asks += 1;
+                        *reply = Reply::Waiting(self.asks);
+                        return Some(Action::Ask(self.asks, input.trim().to_string()));
+                    },
+                },
+                Some(NamedKey::Backspace) => {
+                    input.pop();
+                    *reply = Reply::None;
+                },
+                _ if !typed.is_empty() => {
+                    input.push_str(&typed);
+                    *reply = Reply::None;
+                },
+                _ => {},
+            },
+            Overlay::Launch { query, names, selected } => {
+                let count = matching(names, query).count();
+                match key {
+                    Some(NamedKey::Enter) => {
+                        let name = matching(names, query).nth(*selected).cloned();
+                        if name.is_some() {
+                            self.overlay = None;
+                        }
+                        return name.map(Action::Launch);
+                    },
+                    Some(NamedKey::ArrowDown) => *selected = (*selected + 1).min(count.saturating_sub(1)),
+                    Some(NamedKey::ArrowUp) => *selected = selected.saturating_sub(1),
+                    Some(NamedKey::Backspace) => {
+                        query.pop();
+                        *selected = 0;
+                    },
+                    _ => {
+                        query.push_str(&typed);
+                        *selected = 0;
+                    },
+                }
+            },
+            Overlay::Notice(_) => {},
+        }
+        None
+    }
+
+    // --- mouse -------------------------------------------------------------
+
+    /// Grid point under the mouse, and which half of the cell it is on.
+    fn mouse_point(&self, offset: usize) -> (Point, Side) {
+        let m = &self.metrics;
+        let x = ((self.mouse.position.x as f32 - self.padding) / m.cell_width).max(0.0);
+        let y = ((self.mouse.position.y as f32 - self.padding) / m.cell_height).max(0.0);
+        let column = (x as usize).min(self.size.columns - 1);
+        let row = (y as usize).min(self.size.rows - 1);
+        let side = if x.fract() < 0.5 && x < self.size.columns as f32 { Side::Left } else { Side::Right };
+        (Point::new(Line(row as i32 - offset as i32), Column(column)), side)
+    }
+
+    /// Send a mouse event to the program if it asked for them. Shift bypasses it.
+    fn report(&mut self, code: u8, pressed: bool, needs: TermMode) -> bool {
+        let mode = *self.session.state.lock().term.mode();
+        if !mode.intersects(needs) || self.mods.shift_key() {
+            return false;
+        }
+        let (point, _) = self.mouse_point(0);
+        let motion = code & 32 != 0;
+        if motion && self.mouse.last_report == Some(point) {
+            return true;
+        }
+        self.mouse.last_report = Some(point);
+        let code = code + 8 * self.mods.alt_key() as u8 + 16 * self.mods.control_key() as u8;
+        let (x, y) = (point.column.0 + 1, point.line.0 as usize + 1);
+        if mode.contains(TermMode::SGR_MOUSE) {
+            let end = if pressed { 'M' } else { 'm' };
+            self.session.write(format!("\x1b[<{code};{x};{y}{end}"));
+        } else if x <= 223 && y <= 223 {
+            let code = if pressed { code } else { code | 3 };
+            self.session.write(vec![0x1b, b'[', b'M', 32 + code, 32 + x as u8, 32 + y as u8]);
+        }
+        true
+    }
+
+    pub fn mouse_moved(&mut self, position: PhysicalPosition<f64>) {
+        self.mouse.position = position;
+        if self.mouse.selecting {
+            let mut state = self.session.state.lock();
+            let height = self.window.inner_size().height as f64;
+            if position.y < 0.0 {
+                state.term.scroll_display(Scroll::Delta(1));
+            } else if position.y > height {
+                state.term.scroll_display(Scroll::Delta(-1));
+            }
+            let (point, side) = self.mouse_point(state.term.grid().display_offset());
+            if let Some(selection) = &mut state.term.selection {
+                selection.update(point, side);
+            }
+            drop(state);
+            self.redraw();
+            return;
+        }
+        match self.mouse.held {
+            Some(button) => {
+                self.report(32 + button_code(button), true, TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION);
+            },
+            None => {
+                self.report(32 + 3, true, TermMode::MOUSE_MOTION);
+            },
+        }
+    }
+
+    pub fn mouse_button(&mut self, button: MouseButton, pressed: bool) {
+        if !matches!(button, MouseButton::Left | MouseButton::Middle | MouseButton::Right) {
+            return;
+        }
+        self.mouse.held = pressed.then_some(button);
+        if pressed && button == MouseButton::Left {
+            if self.mods.super_key() {
+                return self.open_link();
+            }
+            let in_header = self.mouse.position.y < (self.padding + self.metrics.cell_height) as f64;
+            if let Some(id) = self.sticky.filter(|_| in_header) {
+                self.selected = Some(id);
+                let mut state = self.session.state.lock();
+                if let Some(range) = blocks::range(&state.term, id) {
+                    state.term.scroll_to_point(Point::new(range.start, Column(0)));
+                }
+                drop(state);
+                return self.redraw();
+            }
+        }
+        if !self.mouse.selecting && self.report(button_code(button), pressed, TermMode::MOUSE_MODE) {
+            return;
+        }
+        if button != MouseButton::Left {
+            return;
+        }
+
+        let mut state = self.session.state.lock();
+        let (point, side) = self.mouse_point(state.term.grid().display_offset());
+        if pressed {
+            let again = self.mouse.last_click.is_some_and(|(at, p)| at.elapsed() < DOUBLE_CLICK && p == point);
+            self.mouse.clicks = if again { self.mouse.clicks % 3 + 1 } else { 1 };
+            self.mouse.last_click = Some((Instant::now(), point));
+            self.mouse.selecting = true;
+            let kind = match self.mouse.clicks {
+                1 => SelectionType::Simple,
+                2 => SelectionType::Semantic,
+                _ => SelectionType::Lines,
+            };
+            state.term.selection = Some(Selection::new(kind, point, side));
+        } else if !std::mem::take(&mut self.mouse.selecting) {
+            return;
+        } else if state.term.selection.as_ref().is_none_or(|s| s.is_empty()) {
+            // A plain click picks the block under it; clicking it again lets go.
+            state.term.selection = None;
+            let clicked = blocks::block_at(&state.term, point.line)
+                .filter(|id| state.blocks.get(*id).is_some_and(|b| b.command.is_some()));
+            self.selected = clicked.filter(|id| self.selected != Some(*id) && !state.alt_screen());
+        } else {
+            self.selected = None;
+        }
+        drop(state);
+        self.redraw();
+    }
+
+    pub fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
+        self.mouse.scroll += match delta {
+            MouseScrollDelta::LineDelta(_, y) => y as f64 * 3.0,
+            MouseScrollDelta::PixelDelta(p) => p.y / self.metrics.cell_height as f64,
+        };
+        let lines = self.mouse.scroll.trunc() as i32;
+        self.mouse.scroll -= lines as f64;
+        if lines == 0 {
+            return;
+        }
+        let mode = *self.session.state.lock().term.mode();
+        if mode.intersects(TermMode::MOUSE_MODE) && !self.mods.shift_key() {
+            for _ in 0..lines.abs() {
+                self.report(if lines > 0 { 64 } else { 65 }, true, TermMode::MOUSE_MODE);
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) && !self.mods.shift_key() {
+            let arrow: &[u8] = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
+                (true, true) => b"\x1bOA",
+                (true, false) => b"\x1b[A",
+                (false, true) => b"\x1bOB",
+                (false, false) => b"\x1b[B",
+            };
+            self.session.write(arrow.repeat(lines.unsigned_abs() as usize));
+        } else {
+            self.session.state.lock().term.scroll_display(Scroll::Delta(lines));
+            self.redraw();
+        }
+    }
+
+    fn open_link(&self) {
+        let state = self.session.state.lock();
+        let term = &state.term;
+        let (point, _) = self.mouse_point(term.grid().display_offset());
+        let cell = &term.grid()[point];
+        let explicit = cell
+            .hyperlink()
+            .map(|h| h.uri().to_string())
+            .filter(|uri| uri.starts_with("https://") || uri.starts_with("http://"));
+        let url = explicit.or_else(|| {
+            let last = term.last_column();
+            let wraps = |l: Line| term.grid()[l][last].flags.contains(Flags::WRAPLINE);
+            let (mut first, mut end) = (point.line, point.line);
+            while first > term.topmost_line() && wraps(first - 1) {
+                first -= 1;
+            }
+            while end < term.bottommost_line() && wraps(end) {
+                end += 1;
+            }
+            let text: Vec<char> = (first.0..=end.0)
+                .flat_map(|l| (0..self.size.columns).map(move |c| Point::new(Line(l), Column(c))))
+                .map(|p| term.grid()[p].c)
+                .collect();
+            url_at(&text, (point.line - first).0 as usize * self.size.columns + point.column.0)
+        });
+        if let Some(url) = url {
+            let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+            if let Ok(mut child) = std::process::Command::new(opener).arg(url).spawn() {
+                std::thread::spawn(move || child.wait());
+            }
+        }
+    }
+
+    // --- drawing -----------------------------------------------------------
+
+    pub fn draw(&mut self, gpu: &mut Renderer, theme: &Theme) {
+        if self.occluded {
+            return;
+        }
+        self.session.acknowledge();
+        self.update_title();
+        self.build(gpu, theme);
+        if gpu.recover_atlas() {
+            self.build(gpu, theme);
+        }
+        if !gpu.present(&mut self.target, &self.window, &self.frame, theme.background) {
+            self.window.request_redraw();
+        }
+    }
+
+    fn build(&mut self, gpu: &mut Renderer, theme: &Theme) {
+        let mut frame = std::mem::take(&mut self.frame);
+        frame.clear();
+        let shared = self.session.state.clone();
+        let state = shared.lock();
+        self.draw_grid(gpu, theme, &mut frame, &state);
+        drop(state);
+        self.draw_overlay(gpu, theme, &mut frame);
+        self.frame = frame;
+    }
+
+    fn draw_grid(&mut self, gpu: &mut Renderer, theme: &Theme, frame: &mut Frame, state: &State) {
+        let m = self.metrics;
+        let (cw, ch, pad) = (m.cell_width, m.cell_height, self.padding);
+        let width = self.window.inner_size().width as f32;
+        let term = &state.term;
+        let grid = term.grid();
+        let offset = grid.display_offset() as i32;
+        let (rows, columns) = (grid.screen_lines(), grid.columns());
+        let row_y = |row: usize| pad + row as f32 * ch;
+
+        // Which block each visible row belongs to, and where blocks begin.
+        let show_blocks = !state.alt_screen() && state.blocks.last().is_some();
+        let mut starts: Vec<(usize, &Block)> = Vec::new();
+        self.sticky = None;
+        if show_blocks {
+            let mut current = blocks::block_at(term, Line(-offset - 1).max(term.topmost_line()));
+            for row in 0..rows {
+                let tag = blocks::row_tag(term, Line(row as i32 - offset));
+                if tag.is_some() && tag != current {
+                    current = tag;
+                    if let Some(block) = tag.and_then(|id| state.blocks.get(id)) {
+                        starts.push((row, block));
+                    }
+                }
+                let Some(block) = current.and_then(|id| state.blocks.get(id)) else { continue };
+                if row == 0 && offset > 0 && tag.is_none() && block.command.is_some() {
+                    self.sticky = Some(block.id);
+                }
+                let y = row_y(row);
+                if self.selected == Some(block.id) {
+                    frame.rect(0.0, y, width, ch, theme.accent, 0.12);
+                    frame.rect(0.0, y, (pad * 0.3).max(2.0), ch, theme.accent, 1.0);
+                } else if block.failed() {
+                    frame.rect(0.0, y, (pad * 0.3).max(2.0), ch, theme.ansi[1], 0.8);
+                }
+            }
+            for (row, _) in starts.iter().filter(|(row, _)| *row > 0) {
+                frame.rect(0.0, row_y(*row) - 1.0, width, 1.0, theme.foreground, 0.13);
+            }
+        }
+
+        let content = term.renderable_content();
+        let cursor = content.cursor;
+        let cursor_row = (cursor.point.line.0 + offset) as usize;
+        let cursor_shape = match cursor.shape {
+            _ if cursor_row >= rows => CursorShape::Hidden,
+            CursorShape::Hidden => CursorShape::Hidden,
+            _ if !self.focused || matches!(self.overlay, Some(Overlay::Ask { .. } | Overlay::Launch { .. })) => {
+                CursorShape::HollowBlock
+            },
+            shape => shape,
+        };
+        let selection = content.selection;
+        let color = |c: Color| match c {
+            Color::Spec(rgb) => from_vte(rgb),
+            Color::Indexed(i) => term.colors()[i as usize].map(from_vte).unwrap_or_else(|| indexed(theme, i as usize)),
+            Color::Named(n) => term.colors()[n as usize].map(from_vte).unwrap_or_else(|| indexed(theme, n as usize)),
+        };
+        let default_bg = color(Color::Named(NamedColor::Background));
+
+        // Backgrounds first, in runs, so glyphs may overhang their cell.
+        let mut styles = Vec::with_capacity(rows * columns);
+        for row in 0..rows {
+            let line = Line(row as i32 - offset);
+            let mut run: Option<(usize, Rgb)> = None;
+            for column in 0..columns {
+                let point = Point::new(line, Column(column));
+                let cell = &grid[point];
+                let (mut fg, mut bg) = (color(cell.fg), color(cell.bg));
+                if cell.flags.contains(Flags::DIM) {
+                    fg = mix(fg, bg, 0.4);
+                }
+                if cell.flags.contains(Flags::INVERSE) {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+                if selection.is_some_and(|s| s.contains(point)) {
+                    bg = theme.selection;
+                }
+                styles.push(fg);
+                // The window is already filled with the theme's background.
+                let bg = (bg != default_bg || default_bg != theme.background).then_some(bg);
+                if run.map(|(_, c)| c) != bg {
+                    if let Some((from, c)) = run {
+                        frame.rect(pad + from as f32 * cw, row_y(row), (column - from) as f32 * cw, ch, c, 1.0);
+                    }
+                    run = bg.map(|c| (column, c));
+                }
+            }
+            if let Some((from, c)) = run {
+                frame.rect(pad + from as f32 * cw, row_y(row), (columns - from) as f32 * cw, ch, c, 1.0);
+            }
+        }
+
+        let cursor_x = pad + cursor.point.column.0 as f32 * cw;
+        let cursor_wide = cursor_row < rows && grid[cursor.point].flags.contains(Flags::WIDE_CHAR);
+        let cursor_w = if cursor_wide { 2.0 * cw } else { cw };
+        let cursor_color = term.colors()[NamedColor::Cursor as usize].map(from_vte).unwrap_or(theme.cursor);
+        if cursor_shape != CursorShape::Hidden {
+            let (x, y, line) = (cursor_x, row_y(cursor_row), m.stroke.max(2.0));
+            let mut part = |x, y, w, h| frame.rect(x, y, w, h, cursor_color, 1.0);
+            match cursor_shape {
+                CursorShape::Block => part(x, y, cursor_w, ch),
+                CursorShape::Underline => part(x, y + ch - line, cursor_w, line),
+                CursorShape::Beam => part(x, y, line, ch),
+                _ => {
+                    part(x, y, cursor_w, m.stroke);
+                    part(x, y + ch - m.stroke, cursor_w, m.stroke);
+                    part(x, y, m.stroke, ch);
+                    part(x + cursor_w - m.stroke, y, m.stroke, ch);
+                },
+            }
+        }
+
+        for row in 0..rows {
+            let line = Line(row as i32 - offset);
+            for column in 0..columns {
+                let cell = &grid[line][Column(column)];
+                let flags = cell.flags;
+                if flags.intersects(Flags::HIDDEN | Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                let decorated = flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
+                if cell.c == ' ' && !decorated {
+                    continue;
+                }
+                let mut fg = styles[row * columns + column];
+                if cursor_shape == CursorShape::Block && cursor.point == Point::new(line, Column(column)) {
+                    fg = theme.background;
+                }
+                let (x, y) = (pad + column as f32 * cw, row_y(row));
+                let face = Face { bold: flags.contains(Flags::BOLD), italic: flags.contains(Flags::ITALIC) };
+                if cell.c != '\t' {
+                    gpu.glyph(frame, &m, x, y, cell.c, face, fg, 1.0);
+                }
+                for c in cell.zerowidth().into_iter().flatten().filter(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}' | '\u{200d}')) {
+                    gpu.glyph(frame, &m, x, y, *c, face, fg, 1.0);
+                }
+                if decorated {
+                    let w = if flags.contains(Flags::WIDE_CHAR) { 2.0 * cw } else { cw };
+                    if flags.intersects(Flags::ALL_UNDERLINES) {
+                        gpu.underline(frame, &m, x, y, w, cell.underline_color().map_or(fg, color));
+                    }
+                    if flags.contains(Flags::STRIKEOUT) {
+                        gpu.strikeout(frame, &m, x, y, w, fg);
+                    }
+                }
+            }
+        }
+
+        // Exit status and duration, right-aligned where the prompt leaves room.
+        for (row, block) in &starts {
+            let Some(note) = annotation(block, self.selected == Some(block.id)) else { continue };
+            let from = columns.saturating_sub(note.chars().count());
+            let line = &grid[Line(*row as i32 - offset)];
+            if (from.saturating_sub(1)..columns).all(|c| line[Column(c)].c == ' ') {
+                let shade = if block.failed() { theme.ansi[1] } else { mix(theme.foreground, theme.background, 0.5) };
+                gpu.text(frame, &m, pad + from as f32 * cw, row_y(*row), &note, columns, shade);
+            }
+        }
+
+        // Scrolled into long output: pin its command to the top.
+        if let Some(command) = self.sticky.and_then(|id| state.blocks.get(id)).and_then(|b| b.command.as_deref()) {
+            let height = pad + ch;
+            frame.rect(0.0, 0.0, width, height, mix(theme.background, theme.foreground, 0.08), 1.0);
+            frame.rect(0.0, height, width, 1.0, theme.foreground, 0.2);
+            let y = (pad / 2.0).round();
+            let used = gpu.text(frame, &m, pad, y, "> ", columns, theme.accent);
+            let first = command.lines().next().unwrap_or("");
+            gpu.text(frame, &m, pad + used as f32 * cw, y, first, columns - used, theme.foreground);
+        }
+
+        let history = grid.history_size();
+        if offset > 0 && history > 0 {
+            let height = self.window.inner_size().height as f32;
+            let total = (history + rows) as f32;
+            let thumb = (height * rows as f32 / total).max(ch);
+            let top = (height - thumb) * (1.0 - offset as f32 / history as f32);
+            let w = (pad * 0.4).max(3.0);
+            frame.rect(width - w, top, w, thumb, theme.foreground, 0.35);
+        }
+
+        if !self.preedit.is_empty() && cursor_row < rows && self.overlay.is_none() {
+            let y = row_y(cursor_row);
+            let room = columns - cursor.point.column.0;
+            let w = self.preedit.chars().count().min(room) as f32 * cw;
+            frame.rect(cursor_x, y, w, ch, theme.background, 1.0);
+            gpu.text(frame, &m, cursor_x, y, &self.preedit, room, theme.foreground);
+            gpu.underline(frame, &m, cursor_x, y, w, theme.accent);
+        }
+        if self.focused && cursor_row < rows {
+            self.window.set_ime_cursor_area(
+                PhysicalPosition::new(cursor_x as f64, row_y(cursor_row) as f64),
+                PhysicalSize::new(cw as u32, ch as u32),
+            );
+        }
+    }
+
+    fn draw_overlay(&self, gpu: &mut Renderer, theme: &Theme, frame: &mut Frame) {
+        let Some(overlay) = &self.overlay else { return };
+        let columns = self.size.columns;
+        let dim = mix(theme.foreground, theme.background, 0.45);
+        // Each line is a list of coloured pieces; the caret follows the first line's last piece.
+        let mut lines: Vec<Vec<(String, Rgb)>> = Vec::new();
+        let mut caret = false;
+        match overlay {
+            Overlay::Notice(text) => {
+                lines.extend(wrap(text, columns).into_iter().map(|l| vec![(l, theme.foreground)]));
+            },
+            Overlay::Ask { input, reply } => {
+                caret = true;
+                let label = "How do I ";
+                let shown = tail(&format!("{input}{}", self.preedit), columns.saturating_sub(label.len() + 1));
+                lines.push(vec![(label.into(), theme.accent), (shown, theme.foreground)]);
+                match reply {
+                    Reply::None => lines.push(vec![("enter ask   esc close".into(), dim)]),
+                    Reply::Waiting(_) => lines.push(vec![("thinking...".into(), dim)]),
+                    Reply::Command(command) => {
+                        lines.extend(wrap(command, columns).into_iter().map(|l| vec![(l, theme.ansi[10])]));
+                        lines.push(vec![("enter put on prompt   esc close".into(), dim)]);
+                    },
+                    Reply::Error(e) => lines.extend(wrap(e, columns).into_iter().map(|l| vec![(l, theme.ansi[1])])),
+                }
+            },
+            Overlay::Launch { query, names, selected } => {
+                caret = true;
+                lines.push(vec![("Launch ".into(), theme.accent), (tail(query, columns / 2), theme.foreground)]);
+                let visible = self.size.rows.saturating_sub(3).clamp(1, 8);
+                let skip = selected.saturating_sub(visible - 1);
+                for (i, name) in matching(names, query).enumerate().skip(skip).take(visible) {
+                    lines.push(vec![if i == *selected {
+                        (format!("> {name}"), theme.foreground)
+                    } else {
+                        (format!("  {name}"), dim)
+                    }]);
+                }
+            },
+        }
+
+        let m = self.metrics;
+        let window = self.window.inner_size();
+        let (width, height) = (window.width as f32, window.height as f32);
+        let panel = lines.len() as f32 * m.cell_height + 2.0 * self.padding;
+        let top = height - panel;
+        frame.rect(0.0, top, width, panel, mix(theme.background, theme.foreground, 0.08), 1.0);
+        frame.rect(0.0, top, width, m.stroke, theme.accent, 1.0);
+        for (i, line) in lines.iter().enumerate() {
+            let y = top + self.padding + i as f32 * m.cell_height;
+            let mut column = 0;
+            for (text, color) in line {
+                let x = self.padding + column as f32 * m.cell_width;
+                column += gpu.text(frame, &m, x, y, text, columns.saturating_sub(column), *color);
+            }
+            if caret && i == 0 {
+                let x = self.padding + column as f32 * m.cell_width;
+                frame.rect(x, y, m.stroke.max(2.0), m.cell_height, theme.cursor, 1.0);
+            }
+        }
+    }
+}
+
+fn matching<'a>(names: &'a [String], query: &str) -> impl Iterator<Item = &'a String> {
+    let query = query.to_lowercase();
+    names.iter().filter(move |n| n.to_lowercase().contains(&query))
+}
+
+fn button_code(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
+        _ => 0,
+    }
+}
+
+fn program_name(block: &Block) -> String {
+    let command = block.command.as_deref().unwrap_or("");
+    // Skip leading VAR=value words.
+    let word = command.split_whitespace().find(|w| !w.contains('=')).unwrap_or("command");
+    word.rsplit('/').next().unwrap_or(word).to_string()
+}
+
+fn title(state: &State, fixed: Option<&str>, program: Option<&str>) -> String {
+    if let Some(title) = fixed {
+        return title.to_string();
+    }
+    let running = state.blocks.last().filter(|b| b.is_running());
+    if let Some(block) = running {
+        return match program {
+            Some(title) if !title.trim().is_empty() => title.to_string(),
+            _ => program_name(block),
+        };
+    }
+    match &state.cwd {
+        Some(dir) if *dir == config::home() => "~".into(),
+        Some(dir) => dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned()),
+        None => program.unwrap_or("Kubbur").to_string(),
+    }
+}
+
+fn annotation(block: &Block, selected: bool) -> Option<String> {
+    let duration = block.duration?;
+    let mut parts = Vec::new();
+    if let Some(code) = block.exit.filter(|c| *c != 0) {
+        parts.push(format!("exit {code}"));
+    }
+    if selected || duration >= Duration::from_secs(1) {
+        parts.push(format_duration(duration));
+    }
+    (!parts.is_empty()).then(|| parts.join("  "))
+}
+
+fn format_duration(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0 => format!("{}ms", d.as_millis()),
+        1..60 => format!("{:.1}s", d.as_secs_f32()),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
+    }
+}
+
+fn wrap(text: &str, columns: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    chars.chunks(columns.max(1)).map(|c| c.iter().collect()).collect()
+}
+
+fn tail(text: &str, columns: usize) -> String {
+    let count = text.chars().count();
+    text.chars().skip(count.saturating_sub(columns)).collect()
+}
+
+/// The http(s) URL covering position `at`, if any.
+fn url_at(text: &[char], at: usize) -> Option<String> {
+    let stop = |c: char| c.is_whitespace() || c.is_control() || "<>\"'`{}|\\^".contains(c);
+    if stop(*text.get(at)?) {
+        return None;
+    }
+    let from = text[..at].iter().rposition(|c| stop(*c)).map_or(0, |i| i + 1);
+    let to = text[at..].iter().position(|c| stop(*c)).map_or(text.len(), |i| at + i);
+    let word: String = text[from..to].iter().collect();
+    // The URL may start mid-word, as in "(https://…" or "url=https://…".
+    let (index, _) = ["https://", "http://"].iter().filter_map(|s| word.rmatch_indices(s).next()).max()?;
+    let mut url = &word[index..];
+    loop {
+        let unbalanced = url.ends_with(')') && url.matches(')').count() > url.matches('(').count();
+        if unbalanced || url.ends_with(['.', ',', ';', ':', '!', '?', ']']) {
+            url = &url[..url.len() - 1];
+        } else {
+            break;
+        }
+    }
+    let start = from + word[..index].chars().count();
+    (start..start + url.chars().count()).contains(&at).then(|| url.to_string())
+}
+
+fn from_vte(c: VteRgb) -> Rgb {
+    [c.r, c.g, c.b]
+}
+
+fn mix(a: Rgb, b: Rgb, amount: f32) -> Rgb {
+    std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * amount).round() as u8)
+}
+
+/// Terminal colour numbers: 16 ANSI, a 6x6x6 cube, 24 greys, then the named extras.
+fn indexed(theme: &Theme, index: usize) -> Rgb {
+    match index {
+        0..16 => theme.ansi[index],
+        16..232 => {
+            let level = |v: usize| if v == 0 { 0 } else { (55 + 40 * v) as u8 };
+            let i = index - 16;
+            [level(i / 36), level(i / 6 % 6), level(i % 6)]
+        },
+        232..256 => [(8 + 10 * (index - 232)) as u8; 3],
+        i if i == NamedColor::Background as usize => theme.background,
+        i if i == NamedColor::Cursor as usize => theme.cursor,
+        i if (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize).contains(&i) => {
+            mix(theme.ansi[i - NamedColor::DimBlack as usize], theme.background, 0.4)
+        },
+        i if i == NamedColor::DimForeground as usize => mix(theme.foreground, theme.background, 0.4),
+        _ => theme.foreground,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_urls() {
+        let find = |text: &str, needle: &str| {
+            let chars: Vec<char> = text.chars().collect();
+            let at = text[..text.find(needle).unwrap()].chars().count();
+            url_at(&chars, at)
+        };
+        let text = "þetta (https://a.is/x_(y)?q=1), done http://b.is.";
+        assert_eq!(find(text, "a.is").as_deref(), Some("https://a.is/x_(y)?q=1"));
+        assert_eq!(find(text, "b.is").as_deref(), Some("http://b.is"));
+        assert_eq!(find(text, "done"), None);
+        assert_eq!(find("see ftp://x", "ftp"), None);
+    }
+
+    #[test]
+    fn durations() {
+        let f = |ms| format_duration(Duration::from_millis(ms));
+        assert_eq!([f(12), f(1500), f(125_000), f(3_720_000)], ["12ms", "1.5s", "2m 05s", "1h 02m"]);
+    }
+
+    #[test]
+    fn color_cube() {
+        let theme = &config::THEMES[0].1;
+        assert_eq!(indexed(theme, 16), [0, 0, 0]);
+        assert_eq!(indexed(theme, 231), [255, 255, 255]);
+        assert_eq!(indexed(theme, 208), [255, 135, 0]);
+        assert_eq!(indexed(theme, 255), [238, 238, 238]);
+    }
+}

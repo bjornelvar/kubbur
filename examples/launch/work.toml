@@ -1,0 +1,18 @@
+# ~/.config/kubbur/launch/work.toml
+# Open with Cmd+P, or `kubbur --launch work`.
+
+[[window]]
+
+[[window.tab]]
+title = "api"
+dir = "~/Github/tippkeppni"
+run = ["git status", "docker compose up"]
+
+[[window.tab]]
+dir = "~/Github"
+
+[[window]]
+
+[[window.tab]]
+title = "pi"
+run = ["ssh pi"]

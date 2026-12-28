@@ -1,0 +1,405 @@
+mod ask;
+mod blocks;
+mod config;
+mod keys;
+#[cfg(target_os = "macos")]
+mod mac;
+mod osc;
+mod render;
+mod session;
+mod tab;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use winit::application::ApplicationHandler;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, Ime, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::window::{Window, WindowId};
+
+use config::{Config, Launch, Theme};
+use render::Renderer;
+use session::{Notice, Session, Spawn};
+use tab::{Action, Tab};
+
+enum UserEvent {
+    Session(WindowId, Notice),
+    Answer(WindowId, u64, Result<String, String>),
+}
+
+#[derive(Default)]
+struct Open {
+    /// Open as a tab next to this window instead of in a new one.
+    beside: Option<WindowId>,
+    dir: Option<PathBuf>,
+    run: Vec<String>,
+    title: Option<String>,
+}
+
+struct App {
+    config: Config,
+    theme: Theme,
+    config_modified: Option<SystemTime>,
+    /// Shown in the first window.
+    warning: Option<String>,
+    start_dir: Option<PathBuf>,
+    start_launch: Option<Launch>,
+    renderer: Option<Renderer>,
+    tabs: HashMap<WindowId, Tab>,
+    proxy: EventLoopProxy<UserEvent>,
+    clipboard: Option<arboard::Clipboard>,
+}
+
+impl App {
+    fn open(&mut self, event_loop: &ActiveEventLoop, open: Open) -> Option<WindowId> {
+        match self.try_open(event_loop, open) {
+            Ok(id) => Some(id),
+            Err(e) => {
+                log::error!("could not open a window: {e}");
+                match self.tabs.values_mut().next() {
+                    Some(tab) => tab.notice(format!("Could not open a window: {e}")),
+                    None => {
+                        eprintln!("kubbur: {e}");
+                        event_loop.exit();
+                    },
+                }
+                None
+            },
+        }
+    }
+
+    fn try_open(&mut self, event_loop: &ActiveEventLoop, open: Open) -> Result<WindowId, String> {
+        let config = &self.config;
+        let dark = self.theme.background.iter().map(|v| *v as u32).sum::<u32>() < 384;
+        let attributes = Window::default_attributes()
+            .with_title("Kubbur")
+            .with_visible(false)
+            .with_theme(Some(if dark { winit::window::Theme::Dark } else { winit::window::Theme::Light }));
+        #[cfg(target_os = "macos")]
+        let attributes = {
+            use winit::platform::macos::{OptionAsAlt, WindowAttributesExtMacOS};
+            attributes.with_option_as_alt(match config.option_as_alt.as_str() {
+                "left" => OptionAsAlt::OnlyLeft,
+                "right" => OptionAsAlt::OnlyRight,
+                "both" => OptionAsAlt::Both,
+                _ => OptionAsAlt::None,
+            })
+        };
+        let window = Arc::new(event_loop.create_window(attributes).map_err(|e| e.to_string())?);
+        // Dead keys (´ then a) and other input methods arrive as IME events.
+        window.set_ime_allowed(true);
+
+        let target = match &self.renderer {
+            Some(renderer) => renderer.add_window(&window)?,
+            None => {
+                let (renderer, target) = Renderer::new(window.clone(), config.font.clone())?;
+                self.renderer = Some(renderer);
+                target
+            },
+        };
+        let gpu = self.renderer.as_mut().unwrap();
+        let mut warning = self.warning.take();
+        let metrics = match gpu.metrics(config.font.size, window.scale_factor()) {
+            Ok(metrics) => metrics,
+            Err(e) => {
+                warning.get_or_insert(e);
+                gpu.set_font(config::Font { size: config.font.size, ..Default::default() });
+                gpu.metrics(config.font.size, window.scale_factor())?
+            },
+        };
+
+        let padding = tab::padding(config, &window);
+        let neighbour = open.beside.and_then(|id| self.tabs.get(&id));
+        let wanted = match neighbour {
+            Some(tab) => tab.window.inner_size(),
+            None => PhysicalSize::new(
+                (config.window.columns as f32 * metrics.cell_width + 2.0 * padding) as u32,
+                (config.window.rows as f32 * metrics.cell_height + 2.0 * padding) as u32,
+            ),
+        };
+        let actual = window.request_inner_size(wanted).unwrap_or(wanted);
+        let size = tab::grid_size(actual, &metrics, padding);
+
+        let id = window.id();
+        let proxy = self.proxy.clone();
+        let session = Session::spawn(
+            config,
+            Spawn {
+                size,
+                cell: (metrics.cell_width as u16, metrics.cell_height as u16),
+                dir: open.dir,
+                run: open.run,
+            },
+            move |notice| drop(proxy.send_event(UserEvent::Session(id, notice))),
+        )
+        .map_err(|e| format!("could not start the shell: {e}"))?;
+
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowExtMacOS;
+            // Same identifier everywhere, so any tab can be dropped into any window.
+            window.set_tabbing_identifier("kubbur");
+            if let Some(tab) = neighbour {
+                mac::add_tab(&tab.window, &window);
+            }
+        }
+        window.set_visible(true);
+        window.focus_window();
+
+        let mut tab = Tab::new(window, target, session, metrics, size, padding, open.title);
+        tab.resized(gpu, tab.window.inner_size());
+        if let Some(warning) = warning {
+            tab.notice(warning);
+        }
+        self.tabs.insert(id, tab);
+        Ok(id)
+    }
+
+    fn launch(&mut self, event_loop: &ActiveEventLoop, launch: Launch) {
+        for window in launch.windows {
+            let mut first = None;
+            let mut last = None;
+            for tab in window.tabs {
+                let dir = tab.dir.as_deref().map(config::expand_home);
+                let missing = dir.clone().filter(|d| !d.is_dir());
+                last = self.open(event_loop, Open { beside: last, dir, run: tab.run, title: tab.title });
+                if let (Some(missing), Some(tab)) = (missing, last.and_then(|id| self.tabs.get_mut(&id))) {
+                    tab.notice(format!("{} does not exist, so this tab opened in your home folder.", missing.display()));
+                }
+                first = first.or(last);
+            }
+            if let Some(tab) = first.and_then(|id| self.tabs.get(&id)) {
+                tab.window.focus_window();
+            }
+        }
+    }
+
+    fn act(&mut self, event_loop: &ActiveEventLoop, id: WindowId, action: Action) {
+        let Some(tab) = self.tabs.get_mut(&id) else { return };
+        match action {
+            Action::NewTab => {
+                let dir = tab.directory();
+                self.open(event_loop, Open { beside: Some(id), dir, ..Default::default() });
+            },
+            Action::NewWindow => {
+                let dir = tab.directory();
+                let position = tab.window.outer_position().ok();
+                let new = self.open(event_loop, Open { dir, ..Default::default() });
+                if let (Some(p), Some(tab)) = (position, new.and_then(|id| self.tabs.get(&id))) {
+                    let step = (28.0 * tab.window.scale_factor()) as i32;
+                    tab.window.set_outer_position(PhysicalPosition::new(p.x + step, p.y + step));
+                }
+            },
+            Action::Close => {
+                if tab.may_close() {
+                    self.close(event_loop, id);
+                }
+            },
+            Action::Launch(name) => match config::load_launch(&name) {
+                Ok(launch) => self.launch(event_loop, launch),
+                Err(e) => tab.notice(e),
+            },
+            Action::Ask(request, question) => {
+                let argv = self.config.ask.command.clone();
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let _ = proxy.send_event(UserEvent::Answer(id, request, ask::ask(&argv, &question)));
+                });
+            },
+            Action::Copy(text) => {
+                if let Some(Err(e)) = self.clipboard.as_mut().map(|c| c.set_text(text)) {
+                    log::warn!("clipboard: {e}");
+                }
+            },
+            Action::Paste => {
+                if let Some(Ok(text)) = self.clipboard.as_mut().map(|c| c.get_text()) {
+                    tab.paste(&text);
+                }
+            },
+            Action::SelectTab(index) => {
+                #[cfg(target_os = "macos")]
+                {
+                    use winit::platform::macos::WindowExtMacOS;
+                    // Like browsers, Cmd+9 is always the last tab.
+                    let count = tab.window.num_tabs();
+                    tab.window.select_tab_at_index(if index == 8 { count.saturating_sub(1) } else { index });
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = index;
+            },
+            Action::CycleTab(forward) => {
+                #[cfg(target_os = "macos")]
+                {
+                    use winit::platform::macos::WindowExtMacOS;
+                    if forward {
+                        tab.window.select_next_tab();
+                    } else {
+                        tab.window.select_previous_tab();
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = forward;
+            },
+        }
+    }
+
+    fn close(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        self.tabs.remove(&id);
+        if self.tabs.is_empty() {
+            event_loop.exit();
+        }
+    }
+
+    fn reload_config(&mut self, id: WindowId) {
+        let modified = config::modified();
+        if modified == self.config_modified {
+            return;
+        }
+        self.config_modified = modified;
+        let (config, error) = Config::load();
+        if let Some(error) = error {
+            // Keep what works until the file is fixed.
+            if let Some(tab) = self.tabs.get_mut(&id) {
+                tab.notice(error);
+            }
+            return;
+        }
+        self.theme = config.theme().expect("checked when loading");
+        self.config = config;
+        if let Some(gpu) = &mut self.renderer {
+            gpu.set_font(self.config.font.clone());
+            for tab in self.tabs.values_mut() {
+                tab.refresh(gpu, &self.config);
+            }
+        }
+    }
+}
+
+impl ApplicationHandler<UserEvent> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.tabs.is_empty() {
+            return;
+        }
+        match self.start_launch.take() {
+            Some(launch) => self.launch(event_loop, launch),
+            None => {
+                let dir = self.start_dir.take();
+                self.open(event_loop, Open { dir, ..Default::default() });
+            },
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::Session(id, Notice::Exited) => self.close(event_loop, id),
+            UserEvent::Session(id, Notice::Changed) => {
+                if let Some(tab) = self.tabs.get_mut(&id) {
+                    tab.session_changed();
+                }
+            },
+            UserEvent::Session(id, Notice::Term(event)) => {
+                let action = self.tabs.get_mut(&id).and_then(|tab| tab.term_event(event, &self.theme));
+                if let Some(action) = action {
+                    self.act(event_loop, id, action);
+                }
+            },
+            UserEvent::Answer(id, request, result) => {
+                if let Some(tab) = self.tabs.get_mut(&id) {
+                    tab.answered(request, result);
+                }
+            },
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let (Some(tab), Some(gpu)) = (self.tabs.get_mut(&id), self.renderer.as_mut()) else { return };
+        match event {
+            WindowEvent::RedrawRequested => tab.draw(gpu, &self.theme),
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
+                if let Some(action) = tab.key(&event, &self.config, gpu) {
+                    self.act(event_loop, id, action);
+                }
+            },
+            WindowEvent::ModifiersChanged(mods) => tab.mods = mods.state(),
+            WindowEvent::Ime(Ime::Commit(text)) => tab.ime_commit(&text),
+            WindowEvent::Ime(Ime::Preedit(text, _)) => tab.ime_preedit(text),
+            WindowEvent::CursorMoved { position, .. } => tab.mouse_moved(position),
+            WindowEvent::MouseInput { button, state, .. } => {
+                tab.mouse_button(button, state == ElementState::Pressed);
+            },
+            WindowEvent::MouseWheel { delta, .. } => tab.mouse_wheel(delta),
+            WindowEvent::Resized(size) => tab.resized(gpu, size),
+            WindowEvent::ScaleFactorChanged { .. } => tab.refresh(gpu, &self.config),
+            WindowEvent::Occluded(occluded) => tab.set_occluded(occluded),
+            WindowEvent::Focused(focused) => {
+                tab.set_focused(focused);
+                if focused {
+                    self.reload_config(id);
+                }
+            },
+            WindowEvent::DroppedFile(path) => {
+                // Quote the way zsh would, so odd names are safe to run with.
+                let path = path.to_string_lossy().replace('\'', r"'\''");
+                tab.paste(&format!("'{path}' "));
+            },
+            WindowEvent::CloseRequested => self.act(event_loop, id, Action::Close),
+            _ => {},
+        }
+    }
+}
+
+const HELP: &str = "\
+kubbur [DIR]             open a window, optionally in DIR
+kubbur --launch NAME     open ~/.config/kubbur/launch/NAME.toml
+kubbur --print-config    print the default config
+kubbur --version";
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("error")).init();
+
+    let fail = |message: String| -> ! {
+        eprintln!("kubbur: {message}");
+        std::process::exit(1);
+    };
+    let mut args = std::env::args().skip(1);
+    let mut start_launch = None;
+    // Finder starts apps in "/", which nobody means.
+    let mut start_dir = std::env::current_dir().ok().filter(|d| d.parent().is_some());
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return println!("{HELP}"),
+            "-V" | "--version" => return println!("kubbur {}", env!("CARGO_PKG_VERSION")),
+            "--print-config" => return print!("{}", config::EXAMPLE),
+            "--launch" => match args.next().ok_or("--launch needs a name".into()).and_then(|n| config::load_launch(&n)) {
+                Ok(launch) => start_launch = Some(launch),
+                Err(e) => fail(e),
+            },
+            flag if flag.starts_with('-') => fail(format!("unknown option {flag}\n\n{HELP}")),
+            dir => match std::fs::canonicalize(dir) {
+                Ok(dir) if dir.is_dir() => start_dir = Some(dir),
+                _ => fail(format!("{dir} is not a folder")),
+            },
+        }
+    }
+
+    let (config, warning) = Config::load();
+    let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap_or_else(|e| fail(e.to_string()));
+    let mut app = App {
+        theme: config.theme().expect("checked when loading"),
+        config,
+        config_modified: config::modified(),
+        warning,
+        start_dir,
+        start_launch,
+        renderer: None,
+        tabs: HashMap::new(),
+        proxy: event_loop.create_proxy(),
+        clipboard: arboard::Clipboard::new().ok(),
+    };
+    if let Err(e) = event_loop.run_app(&mut app) {
+        fail(e.to_string());
+    }
+}

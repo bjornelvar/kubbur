@@ -1,0 +1,382 @@
+//! One shell: PTY, emulator state and the threads that move bytes between them.
+
+use std::collections::{HashMap, VecDeque};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::time::Instant;
+
+use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::{self, Term, TermMode};
+use alacritty_terminal::tty::{self, Pty};
+use alacritty_terminal::vte::ansi::Processor;
+
+use crate::blocks::{self, Blocks};
+use crate::config::{self, Config};
+use crate::osc::{Mark, Scanner, Segment};
+
+/// Bytes parsed per lock, so a flood of output cannot starve drawing.
+const READ_SIZE: usize = 64 * 1024;
+
+/// What a session tells its window.
+pub enum Notice {
+    Changed,
+    Exited,
+    Term(Event),
+}
+
+pub type NotifyFn = dyn Fn(Notice) + Send + Sync;
+
+#[derive(Clone)]
+pub struct Listener {
+    writer: Sender<Vec<u8>>,
+    notify: Arc<NotifyFn>,
+}
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        match event {
+            Event::PtyWrite(text) => drop(self.writer.send(text.into_bytes())),
+            Event::Title(_)
+            | Event::ResetTitle
+            | Event::ClipboardStore(..)
+            | Event::ColorRequest(..)
+            | Event::TextAreaSizeRequest(_)
+            | Event::Bell => (self.notify)(Notice::Term(event)),
+            _ => {},
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Size {
+    pub columns: usize,
+    pub rows: usize,
+}
+
+impl Dimensions for Size {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+
+    fn columns(&self) -> usize {
+        self.columns
+    }
+}
+
+pub struct State {
+    pub term: Term<Listener>,
+    pub blocks: Blocks,
+    pub cwd: Option<PathBuf>,
+    parser: Processor,
+    scanner: Scanner,
+    /// Launch-config commands, typed one per prompt.
+    queued: VecDeque<String>,
+    writer: Sender<Vec<u8>>,
+    drop_history: bool,
+}
+
+impl State {
+    fn new(size: Size, scrollback: usize, listener: Listener, queued: Vec<String>) -> Self {
+        let writer = listener.writer.clone();
+        let config = term::Config { scrolling_history: scrollback, ..Default::default() };
+        Self {
+            term: Term::new(config, &size, listener),
+            blocks: Blocks::default(),
+            cwd: None,
+            parser: Processor::new(),
+            scanner: Scanner::default(),
+            queued: queued.into(),
+            writer,
+            drop_history: false,
+        }
+    }
+
+    /// Forget what the shell's next "clear screen" pushes into scrollback.
+    pub fn drop_history_on_clear(&mut self) {
+        self.drop_history = true;
+    }
+
+    pub fn advance(&mut self, bytes: &[u8]) {
+        let mut scanner = std::mem::take(&mut self.scanner);
+        scanner.feed(bytes, |segment| match segment {
+            Segment::Data(data) => self.parser.advance(&mut self.term, data),
+            Segment::Mark(mark) => self.mark(mark),
+        });
+        self.scanner = scanner;
+        if self.drop_history && self.term.grid().history_size() > 0 {
+            self.term.grid_mut().clear_history();
+            self.drop_history = false;
+        }
+    }
+
+    fn mark(&mut self, mark: Mark) {
+        match mark {
+            Mark::PromptStart => {
+                let id = self.blocks.begin();
+                self.set_tag(Some(id));
+            },
+            Mark::InputReady => {
+                if let Some(command) = self.queued.pop_front() {
+                    let _ = self.writer.send(format!("{command}\r").into_bytes());
+                }
+            },
+            Mark::CommandStart(command) => {
+                self.drop_history = false;
+                self.set_tag(None);
+                self.blocks.start_command(command);
+            },
+            Mark::CommandEnd(exit) => {
+                self.set_tag(None);
+                self.blocks.finish_command(exit);
+            },
+            Mark::Cwd(path) => self.cwd = Some(path),
+        }
+    }
+
+    fn set_tag(&mut self, id: Option<u64>) {
+        self.term.grid_mut().cursor.template.set_hyperlink(id.map(blocks::tag));
+    }
+
+    fn sync_deadline(&self) -> Option<Instant> {
+        self.parser.sync_timeout().sync_timeout()
+    }
+
+    pub fn alt_screen(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+}
+
+pub struct Spawn {
+    pub size: Size,
+    pub cell: (u16, u16),
+    pub dir: Option<PathBuf>,
+    pub run: Vec<String>,
+}
+
+pub struct Session {
+    pub state: Arc<FairMutex<State>>,
+    pty: Option<Pty>,
+    writer: Sender<Vec<u8>>,
+    changed: Arc<AtomicBool>,
+    /// Closing this end stops the reader, which otherwise keeps the PTY open.
+    stop: Option<UnixStream>,
+}
+
+impl Session {
+    pub fn spawn(config: &Config, spawn: Spawn, notify: impl Fn(Notice) + Send + Sync + 'static) -> std::io::Result<Self> {
+        let notify: Arc<NotifyFn> = Arc::new(notify);
+        let options = tty::Options {
+            shell: (!config.shell.program.is_empty())
+                .then(|| tty::Shell::new(config.shell.program.clone(), config.shell.args.clone())),
+            working_directory: spawn.dir.filter(|d| d.is_dir()).or_else(|| Some(config::home())),
+            drain_on_exit: true,
+            env: environment(config),
+        };
+        let pty = tty::new(&options, window_size(spawn.size, spawn.cell), 0)?;
+        set_blocking(pty.file())?;
+
+        let (writer, outgoing) = channel::<Vec<u8>>();
+        let mut sink = pty.file().try_clone()?;
+        std::thread::Builder::new().name("pty-write".into()).spawn(move || {
+            while let Ok(bytes) = outgoing.recv() {
+                if sink.write_all(&bytes).is_err() {
+                    break;
+                }
+            }
+        })?;
+
+        let listener = Listener { writer: writer.clone(), notify: notify.clone() };
+        let state = State::new(spawn.size, config.scrollback, listener, spawn.run);
+        let state = Arc::new(FairMutex::new(state));
+        let changed = Arc::new(AtomicBool::new(false));
+        let source = pty.file().try_clone()?;
+        let (shared, flag) = (state.clone(), changed.clone());
+        let (stop, stopped) = UnixStream::pair()?;
+        std::thread::Builder::new()
+            .name("pty-read".into())
+            .spawn(move || read_loop(source, stopped, &shared, &flag, &*notify))?;
+
+        Ok(Self { state, pty: Some(pty), writer, changed, stop: Some(stop) })
+    }
+
+    pub fn write(&self, bytes: impl Into<Vec<u8>>) {
+        let _ = self.writer.send(bytes.into());
+    }
+
+    /// Call before drawing; output arriving later will notify again.
+    pub fn acknowledge(&self) {
+        self.changed.store(false, Ordering::Release);
+    }
+
+    pub fn resize(&mut self, size: Size, cell: (u16, u16)) {
+        self.state.lock().term.resize(size);
+        if let Some(pty) = &mut self.pty {
+            pty.on_resize(window_size(size, cell));
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop = None;
+        let pty = self.pty.take();
+        // Hang up on whatever is in the foreground too, not just the shell.
+        if let Some(pty) = &pty {
+            unsafe {
+                let group = libc::tcgetpgrp(pty.file().as_raw_fd());
+                if group > 1 {
+                    libc::kill(-group, libc::SIGHUP);
+                }
+            }
+        }
+        // Dropping the PTY hangs up the shell and waits for it; don't make the UI wait too.
+        std::thread::spawn(move || drop(pty));
+    }
+}
+
+fn read_loop(mut source: File, stopped: UnixStream, state: &FairMutex<State>, changed: &AtomicBool, notify: &NotifyFn) {
+    let mut buf = vec![0; READ_SIZE];
+    let mut deadline: Option<Instant> = None;
+    loop {
+        match wait(&source, &stopped, deadline) {
+            Wake::Stop => return,
+            Wake::Timeout => {
+                // A program that begins a synchronized update and never ends it must not freeze the view.
+                let mut guard = state.lock();
+                let State { parser, term, .. } = &mut *guard;
+                parser.stop_sync(term);
+                deadline = None;
+            },
+            Wake::Data => match source.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let mut state = state.lock();
+                    state.advance(&buf[..n]);
+                    deadline = state.sync_deadline();
+                },
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            },
+        }
+        if !changed.swap(true, Ordering::AcqRel) {
+            notify(Notice::Changed);
+        }
+    }
+    notify(Notice::Exited);
+}
+
+enum Wake {
+    Data,
+    Timeout,
+    Stop,
+}
+
+/// Uses select() because poll() has a history of not working on terminals on macOS.
+fn wait(source: &File, stopped: &UnixStream, deadline: Option<Instant>) -> Wake {
+    let (source, stopped) = (source.as_raw_fd(), stopped.as_raw_fd());
+    let highest = source.max(stopped);
+    if highest as usize >= libc::FD_SETSIZE {
+        return Wake::Data;
+    }
+    loop {
+        let mut timeout = deadline.map(|at| {
+            let left = at.saturating_duration_since(Instant::now());
+            libc::timeval { tv_sec: left.as_secs() as _, tv_usec: left.subsec_micros() as _ }
+        });
+        let timeout = timeout.as_mut().map_or(std::ptr::null_mut(), |t| t as *mut _);
+        // SAFETY: both descriptors are open and below FD_SETSIZE.
+        let (ready, stop) = unsafe {
+            let mut set = std::mem::zeroed::<libc::fd_set>();
+            libc::FD_ZERO(&mut set);
+            libc::FD_SET(source, &mut set);
+            libc::FD_SET(stopped, &mut set);
+            let ready = libc::select(highest + 1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), timeout);
+            (ready, ready > 0 && libc::FD_ISSET(stopped, &set))
+        };
+        match ready {
+            0 => return Wake::Timeout,
+            // Interrupted by a signal; any other failure will show up in read().
+            n if n < 0 && std::io::Error::last_os_error().kind() == ErrorKind::Interrupted => {},
+            _ if stop => return Wake::Stop,
+            _ => return Wake::Data,
+        }
+    }
+}
+
+fn set_blocking(file: &File) -> std::io::Result<()> {
+    unsafe {
+        let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
+        if flags < 0 || libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+fn window_size(size: Size, cell: (u16, u16)) -> WindowSize {
+    WindowSize {
+        num_lines: size.rows as u16,
+        num_cols: size.columns as u16,
+        cell_width: cell.0,
+        cell_height: cell.1,
+    }
+}
+
+fn environment(config: &Config) -> HashMap<String, String> {
+    let mut env = HashMap::from([
+        ("TERM".into(), "xterm-256color".into()),
+        ("COLORTERM".into(), "truecolor".into()),
+        ("TERM_PROGRAM".into(), "kubbur".into()),
+        ("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into()),
+    ]);
+    // Finder starts apps without a locale, which breaks non-ASCII input in the shell.
+    if ["LC_ALL", "LC_CTYPE", "LANG"].iter().all(|v| std::env::var_os(v).is_none_or(|v| v.is_empty())) {
+        env.insert("LANG".into(), "en_US.UTF-8".into());
+    }
+    if config.shell.integration {
+        match unpack_integration() {
+            Ok(dir) => {
+                if let Ok(original) = std::env::var("ZDOTDIR") {
+                    env.insert("KUBBUR_ZDOTDIR".into(), original);
+                }
+                env.insert("ZDOTDIR".into(), dir.to_string_lossy().into_owned());
+                env.insert("KUBBUR_SUGGESTIONS".into(), (config.shell.suggestions as u8).to_string());
+            },
+            Err(e) => log::error!("shell integration unavailable: {e}"),
+        }
+    }
+    env
+}
+
+fn unpack_integration() -> std::io::Result<PathBuf> {
+    let dir = config::data_dir().join("zsh");
+    std::fs::create_dir_all(&dir)?;
+    for (name, text) in [
+        (".zshenv", include_str!("../shell/zshenv")),
+        ("kubbur.zsh", include_str!("../shell/kubbur.zsh")),
+    ] {
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+            // Rename into place so a shell starting right now never reads half a file.
+            let temp = dir.join(format!("{name}.{}", std::process::id()));
+            std::fs::write(&temp, text)?;
+            std::fs::rename(temp, path)?;
+        }
+    }
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests;

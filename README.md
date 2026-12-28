@@ -1,0 +1,74 @@
+# Kubbur
+
+A small, fast macOS terminal with command blocks. No account, no telemetry, no
+network code.
+
+## Install (on the Mac)
+
+Needs Rust ([rustup.rs](https://rustup.rs)) and the Xcode command line tools
+(`xcode-select --install`).
+
+    ./scripts/bundle.sh --install     # builds and copies Kubbur.app to /Applications
+
+To try it without installing: `cargo run --release`.
+
+## Keys
+
+| Key | |
+| --- | --- |
+| Cmd+T / Cmd+N / Cmd+W | new tab / new window / close |
+| Cmd+1…9, Ctrl+Tab, Cmd+Opt+←/→ | switch tab |
+| drag a tab | reorder, pull out into a window, drop into another |
+| Cmd+↑ / Cmd+↓, or click | select a block |
+| Cmd+C | copy the selected text, or the selected block's output |
+| Cmd+Shift+C | copy the selected block's command |
+| → or End | accept the grey history suggestion |
+| Cmd+I | ask "how do I…" |
+| Cmd+P | open a launch config |
+| Cmd+K | clear |
+| Cmd+plus / minus / 0 | text size |
+| Cmd+click | open a link |
+
+Failed commands get a red edge and their exit code; anything over a second shows
+how long it took. When you scroll into long output its command stays pinned at
+the top; click it to jump there.
+
+## Ask
+
+Cmd+I takes one question and returns one command. Enter puts it on your prompt;
+it is never run for you. Kubbur just runs the program in `ask.command`, which by
+default is the `claude` CLI with your existing login. Only the question, "macOS"
+and "zsh" are sent. Point it at a local model or set it to `[]` to turn it off.
+
+## Config
+
+`~/.config/kubbur/config.toml`, all optional. `kubbur --print-config` or
+[examples/config.toml](examples/config.toml) shows every setting with its default.
+
+Launch configs go in `~/.config/kubbur/launch/NAME.toml`; see
+[examples/launch/work.toml](examples/launch/work.toml). Commands in `run` are
+typed one at a time, each when the previous one is done.
+
+## How it works
+
+`alacritty_terminal` does the emulation, `crossfont` rasterises glyphs (CoreText
+on macOS), and `wgpu` draws them through Metal in one draw call. It only draws
+when something changes.
+
+- `shell/`: zsh integration, loaded through `ZDOTDIR` so no dotfile is touched. It
+  marks prompts and commands with OSC 133.
+- `src/osc.rs`: picks those marks out of the output stream.
+- `src/blocks.rs`: tags prompt cells with a block id. The tag lives in the grid, so
+  blocks stay correct through scrolling and resizing.
+- `src/session.rs`: PTY and its threads. `src/tab.rs`: one window's input and drawing.
+- `src/render.rs`: GPU and glyph atlas. `src/mac.rs`: native window tabs.
+
+Blocks and suggestions need zsh. Inside `ssh`, the whole session is one block.
+
+## Development without a Mac
+
+    docker compose run --rm dev                                              # tests
+    docker compose run --rm dev cargo check --target aarch64-apple-darwin    # macOS types
+    docker compose run --rm dev scripts/shot.sh SCENARIO                     # drive and screenshot
+
+The container runs a Linux build. It has no native tabs; each tab is a window.

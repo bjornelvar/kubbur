@@ -1,0 +1,15 @@
+# Kubbur points ZDOTDIR here so it can load its zsh integration, then hands
+# control straight back to your own startup files. Nothing in $HOME is modified.
+typeset -g _kubbur_dir="${${(%):-%x}:A:h}"
+if [[ -n "${KUBBUR_ZDOTDIR+x}" ]]; then
+  export ZDOTDIR="$KUBBUR_ZDOTDIR"
+  unset KUBBUR_ZDOTDIR
+else
+  unset ZDOTDIR
+fi
+
+{
+  [[ -r "${ZDOTDIR:-$HOME}/.zshenv" ]] && builtin source "${ZDOTDIR:-$HOME}/.zshenv"
+} always {
+  [[ -o interactive ]] && builtin source "$_kubbur_dir/kubbur.zsh"
+}

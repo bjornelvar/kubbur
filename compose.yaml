@@ -1,0 +1,18 @@
+services:
+  dev:
+    build: .
+    image: kubbur-dev
+    init: true
+    # leave room for whatever else runs on this machine
+    mem_limit: 2g
+    cpus: 2.5
+    volumes:
+      - .:/app
+      # build output and crates stay in named volumes, not on the host
+      - target:/target
+      - cargo:/cargo
+    command: cargo test
+
+volumes:
+  target:
+  cargo:
