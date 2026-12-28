@@ -81,8 +81,8 @@ neither restores nor saves. `restore = false` turns it off.
 ## How it works
 
 `alacritty_terminal` does the emulation, `crossfont` rasterises glyphs (CoreText
-on macOS), and `wgpu` draws them through Metal in one draw call. It only draws
-when something changes.
+on macOS), and Metal draws them in one draw call (`wgpu` on Linux, which exists only
+for testing). It only draws when something changes.
 
 - `shell/`: zsh integration, loaded through `ZDOTDIR` so no dotfile is touched. It
   marks prompts and commands with OSC 133. `remote.sh` and `kubbur.bash` are the ssh side.
@@ -90,7 +90,7 @@ when something changes.
 - `src/blocks.rs`: tags prompt cells with a block id. The tag lives in the grid, so
   blocks stay correct through scrolling and resizing.
 - `src/session.rs`: PTY and its threads. `src/tab.rs`: one window's input and drawing.
-- `src/restore.rs`: the saved tabs. `src/render.rs`: GPU and glyph atlas. `src/mac.rs`: native window tabs.
+- `src/restore.rs`: the saved tabs. `src/render.rs`: fonts and glyph atlas. `src/gpu/`: Metal and wgpu backends. `src/mac.rs`: native window tabs.
 
 Blocks and suggestions need zsh on the Mac.
 

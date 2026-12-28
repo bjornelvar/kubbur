@@ -59,8 +59,8 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
    atomically, so it survives a crash. Closing the last tab yourself means nothing to
    restore; quitting restores. `restore = true` in the config. No scrollback, no commands.
 4. Fewer dependencies: done, see below. What is left is wgpu, item 5.
-5. **Metal renderer** on branch `metal`: replace wgpu on the Mac with objc2-metal
-   directly. Linux keeps wgpu, so tests still run here.
+5. Metal renderer: written, on branch `metal`, never run. Merge it into `overnight` only
+   after it has been tried on the Mac.
 6. Speed: profiled, see below.
 7. Features: done, see below. Maybe later: Option+click moves the cursor on the prompt line;
    a light/dark theme pair.
@@ -93,6 +93,7 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 - Features: Cmd+Enter reuses a block's command; Shift+PageUp/PageDown and Cmd+Home/End scroll;
   Option+Right takes a word of the suggestion; ssh hosts in Cmd+P; Cmd+Shift+T reopens a tab;
   a Window menu, Cmd+, for the config, Option+Delete, Cmd+Shift+W for the whole window.
+- Branch `metal`: Metal without wgpu, 115 to 77 crates in the Mac build.
 
 ## Tried and dropped
 
@@ -128,3 +129,24 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 - Cmd+, opens ~/.config/kubbur/config.toml in the default text editor; with the file gone it is created from the defaults first, and an existing one is never touched.
 - Option+forward-delete (fn+Option+Backspace) deletes the word after the cursor in zsh.
 - Cmd+Shift+W with three tabs closes all; with a command running in any of them it asks once ("Close again"), then ends them. Cmd+Shift+T brings the tabs back one by one.
+
+## Try on the Mac (branch metal)
+
+wgpu is gone from the Mac build; `src/gpu/metal.rs` draws with Metal directly. Run a debug
+build once (`cargo run`): objc2 then checks every message signature against the runtime and
+panics on a wrong one. For the release profile: `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo run --release`.
+
+- Starts: a window with the prompt, no panic or error on stderr.
+- Text sharpness and colours next to the other branch (same theme, same display): glyph edges,
+  bold, grey text, the cursor, selection and block highlights should look identical.
+- Emoji and other colour glyphs; box drawing and block elements (`printf '\u2580\u2584\u2588\u2591\u2592\u2593\n'`).
+- Resizing by dragging an edge, fast and slow: no stretched text, no flicker, no black strips;
+  also zooming (Cmd+- and Cmd+=) and full screen in and out.
+- A second window (Cmd+N) and a dragged-out tab: both draw, each at its own size.
+- Moving a window to a display with another scale (Retina and an external one): text is sharp
+  on both straight away.
+- A hidden window: Cmd+H, minimize, cover with another window, another Space. The terminal stays
+  responsive (no one-second stalls), and draws again at once when shown.
+- Long output (`seq 1 2000000`, `cat` of a big file): smooth, no stutter or missing frames.
+- Memory and CPU in Activity Monitor at start, after long output, after opening and closing several
+  windows, and idle (CPU 0). Compare the memory with the other branch.

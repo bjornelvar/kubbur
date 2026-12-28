@@ -1,6 +1,7 @@
 mod ask;
 mod blocks;
 mod config;
+mod gpu;
 mod keys;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -108,7 +109,7 @@ impl App {
         let target = match &self.renderer {
             Some(renderer) => renderer.add_window(&window)?,
             None => {
-                let (renderer, target) = Renderer::new(window.clone(), config.font.clone())?;
+                let (renderer, target) = Renderer::new(&window, config.font.clone())?;
                 self.renderer = Some(renderer);
                 target
             },

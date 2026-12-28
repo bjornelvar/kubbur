@@ -1,4 +1,4 @@
-//! GPU drawing: one pipeline, one glyph atlas, shared by every window.
+//! Drawing: fonts, the glyph atlas and the quads of a frame. The GPU itself is in `gpu`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,31 +11,12 @@ use unicode_width::UnicodeWidthChar;
 use winit::window::Window;
 
 use crate::config::{Font, Rgb};
+use crate::gpu::{Gpu, Quad};
+pub use crate::gpu::Target;
 
 const ATLAS: u32 = 1024;
 /// The atlas doubles when a screenful does not fit, up to this or what the GPU allows.
 const MAX_ATLAS: u32 = 4096;
-
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Quad {
-    pos: [f32; 2],
-    size: [f32; 2],
-    uv: [f32; 4],
-    color: [u8; 4],
-    kind: u32,
-}
-
-/// The value of a future that is done at once. wgpu's native backends answer these requests
-/// before returning the future, so nothing needs to wake us; if one is not done, give up.
-fn now<T>(future: impl std::future::Future<Output = T>) -> Result<T, String> {
-    let mut future = std::pin::pin!(future);
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    match future.as_mut().poll(&mut cx) {
-        std::task::Poll::Ready(value) => Ok(value),
-        std::task::Poll::Pending => Err("the graphics driver did not answer".into()),
-    }
-}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Face {
@@ -93,22 +74,8 @@ impl Frame {
     }
 }
 
-pub struct Target {
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-}
-
 pub struct Renderer {
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    pipeline: wgpu::RenderPipeline,
-    format: wgpu::TextureFormat,
-    bind_group: wgpu::BindGroup,
-    screen: wgpu::Buffer,
-    vertices: wgpu::Buffer,
-    atlas: wgpu::Texture,
+    gpu: Gpu,
     atlas_size: u32,
     max_atlas: u32,
     shelf: Shelf,
@@ -120,88 +87,11 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(window: Arc<Window>, font: Font) -> Result<(Self, Target), String> {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::METAL | wgpu::Backends::VULKAN;
-        let instance = wgpu::Instance::new(desc);
-        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-        let adapter = now(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))?
-        .map_err(|e| e.to_string())?;
-        let (device, queue) = now(adapter.request_device(&wgpu::DeviceDescriptor {
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            ..Default::default()
-        }))?
-        .map_err(|e| e.to_string())?;
-
-        // Blend in gamma space, as other terminals do; sRGB blending makes light text look thin.
-        let formats = surface.get_capabilities(&adapter).formats;
-        let format = formats.iter().copied().find(|f| {
-            matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm)
-        });
-        let format = format.or(formats.first().copied()).ok_or("the display offers no usable format")?;
-
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-        let atlas = atlas_texture(&device, ATLAS);
-        let screen = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("screen"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let vertices = vertex_buffer(&device, 8192);
-        let blend = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("quads"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Quad>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Unorm8x4, 4 => Uint32
-                    ],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(blend),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let bind_group = make_bind_group(&device, &pipeline, &screen, &atlas);
-
-        let max_atlas = MAX_ATLAS.min(device.limits().max_texture_dimension_2d).max(ATLAS);
+    pub fn new(window: &Arc<Window>, font: Font) -> Result<(Self, Target), String> {
+        let (gpu, target) = Gpu::new(window, ATLAS)?;
+        let max_atlas = MAX_ATLAS.min(gpu.max_atlas()).max(ATLAS);
         let renderer = Self {
-            instance,
-            adapter,
-            device,
-            queue,
-            pipeline,
-            format,
-            bind_group,
-            screen,
-            vertices,
-            atlas,
+            gpu,
             atlas_size: ATLAS,
             max_atlas,
             shelf: Shelf { x: 0, y: 0, height: 0 },
@@ -211,32 +101,15 @@ impl Renderer {
             fonts: HashMap::new(),
             font,
         };
-        let target = renderer.target(surface, &window);
         Ok((renderer, target))
     }
 
     pub fn add_window(&self, window: &Arc<Window>) -> Result<Target, String> {
-        let surface = self.instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-        Ok(self.target(surface, window))
-    }
-
-    fn target(&self, surface: wgpu::Surface<'static>, window: &Window) -> Target {
-        let size = window.inner_size();
-        let mut config = surface
-            .get_default_config(&self.adapter, size.width.max(1), size.height.max(1))
-            .expect("every window uses the same GPU");
-        config.format = self.format;
-        config.view_formats = vec![];
-        config.present_mode = wgpu::PresentMode::AutoVsync;
-        config.desired_maximum_frame_latency = 1;
-        surface.configure(&self.device, &config);
-        Target { surface, config }
+        self.gpu.add_window(window)
     }
 
     pub fn resize(&self, target: &mut Target, width: u32, height: u32) {
-        target.config.width = width.max(1);
-        target.config.height = height.max(1);
-        target.surface.configure(&self.device, &target.config);
+        self.gpu.resize(target, width, height);
     }
 
     pub fn set_font(&mut self, font: Font) {
@@ -364,17 +237,7 @@ impl Renderer {
             return None;
         };
         let (pixels, colored) = rgba(&image);
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.atlas,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x, y, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            &pixels,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        );
+        self.gpu.upload(x, y, width, height, &pixels);
         let at = |v: u32| v as f32 / self.atlas_size as f32;
         Some(Glyph {
             left: image.left as f32,
@@ -405,6 +268,8 @@ impl Renderer {
         self.glyphs.clear();
         self.shelf = Shelf { x: 0, y: 0, height: 0 };
         self.atlas_full = false;
+        // A new texture, so pixels a frame in flight may still read are never overwritten.
+        self.gpu.atlas(self.atlas_size);
     }
 
     /// True when the last frame ran out of glyph space and should be built again. Starts
@@ -415,8 +280,6 @@ impl Renderer {
         if full {
             if grow {
                 self.atlas_size = (self.atlas_size * 2).min(self.max_atlas);
-                self.atlas = atlas_texture(&self.device, self.atlas_size);
-                self.bind_group = make_bind_group(&self.device, &self.pipeline, &self.screen, &self.atlas);
             }
             self.reset_atlas();
         }
@@ -425,114 +288,8 @@ impl Renderer {
 
     /// Returns false when the frame could not be shown and should be tried again.
     pub fn present(&mut self, target: &mut Target, window: &Arc<Window>, frame: &Frame) -> bool {
-        use wgpu::CurrentSurfaceTexture as Current;
-        let texture = match target.surface.get_current_texture() {
-            Current::Success(texture) => texture,
-            Current::Suboptimal(texture) => {
-                // The texture must be gone before the surface can be configured again.
-                drop(texture);
-                target.surface.configure(&self.device, &target.config);
-                return false;
-            },
-            Current::Outdated => {
-                target.surface.configure(&self.device, &target.config);
-                return false;
-            },
-            Current::Lost => {
-                if let Ok(surface) = self.instance.create_surface(window.clone()) {
-                    surface.configure(&self.device, &target.config);
-                    target.surface = surface;
-                }
-                return false;
-            },
-            Current::Timeout => return false,
-            // Nothing to see; the window asks for a redraw when it is visible again.
-            Current::Occluded => return true,
-            Current::Validation => {
-                log::error!("could not acquire a frame");
-                return true;
-            },
-        };
-
-        if frame.quads.len() as u64 * size_of::<Quad>() as u64 > self.vertices.size() {
-            self.vertices = vertex_buffer(&self.device, frame.quads.len().next_power_of_two());
-        }
-        let size = [target.config.width as f32, target.config.height as f32, 0.0, 0.0];
-        self.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&size));
-        self.queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(&frame.quads));
-
-        let view = texture.texture.create_view(&Default::default());
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let clear = frame.background.map(|v| v as f64 / 255.0);
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: clear[0], g: clear[1], b: clear[2], a: 1.0 }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_vertex_buffer(0, self.vertices.slice(..));
-            pass.draw(0..4, 0..frame.quads.len() as u32);
-        }
-        self.queue.submit([encoder.finish()]);
-        window.pre_present_notify();
-        self.queue.present(texture);
-        true
+        self.gpu.present(target, window, &frame.quads, frame.background)
     }
-}
-
-fn atlas_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("atlas"),
-        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    })
-}
-
-fn make_bind_group(
-    device: &wgpu::Device,
-    pipeline: &wgpu::RenderPipeline,
-    screen: &wgpu::Buffer,
-    atlas: &wgpu::Texture,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: screen.as_entire_binding() },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&atlas.create_view(&Default::default())),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&device.create_sampler(&Default::default())),
-            },
-        ],
-    })
-}
-
-fn vertex_buffer(device: &wgpu::Device, quads: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("quads"),
-        size: (quads * size_of::<Quad>()) as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
 }
 
 /// Masks go into the alpha channel; colour glyphs are already premultiplied.
