@@ -541,6 +541,12 @@ impl log::Log for StderrLog {
     fn flush(&self) {}
 }
 
+/// Such as "0.2.0 build 26 (overnight 02e7277)". Set by scripts/bundle.sh; other builds are "dev".
+pub const VERSION: &str = match option_env!("KUBBUR_VERSION") {
+    Some(version) => version,
+    None => concat!(env!("CARGO_PKG_VERSION"), " dev"),
+};
+
 const HELP: &str = "\
 kubbur [DIR]             open a window, optionally in DIR
 kubbur --launch NAME     open ~/.config/kubbur/launch/NAME.toml
@@ -565,7 +571,7 @@ fn main() {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => return println!("{HELP}"),
-            "-V" | "--version" => return println!("kubbur {}", env!("CARGO_PKG_VERSION")),
+            "-V" | "--version" => return println!("kubbur {}", VERSION),
             "--print-config" => return print!("{}", config::EXAMPLE),
             "--launch" => match args.next().ok_or("--launch needs a name".into()).and_then(|n| config::load_launch(&n)) {
                 Ok(launch) => {

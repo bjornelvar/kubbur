@@ -12,6 +12,9 @@ Needs Rust ([rustup.rs](https://rustup.rs)) and the Xcode command line tools
 
 To try it without installing: `cargo run --release`.
 
+Which build is running: **Kubbur > About Kubbur** says "Version 0.2.0 (26)", where 26 is the
+build and goes up with every commit. `echo $TERM_PROGRAM_VERSION` in a tab adds the branch and commit.
+
 ## Keys
 
 | Key | |
