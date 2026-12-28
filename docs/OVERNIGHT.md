@@ -63,15 +63,7 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
    directly. Linux keeps wgpu, so tests still run here.
 6. Speed: profiled, see below.
 7. **Features**, chosen from a review of what a daily user would miss, one commit each:
-   a. Cmd+Enter with a block selected puts its command on the prompt (keys::paste, never
-      runs it), then deselects. Not plain Enter: a click also selects a block. Nothing when
-      the block has no command, a command is running, or in the alt screen.
-   b. Shift+PageUp/PageDown scroll a screen; Cmd+Home/End go to the top and bottom. In the
-      alt screen, which has no scrollback, the keys go to the program as before.
-   c. Option+Right takes one word of the grey suggestion; Right and End still take it all.
-   d. Cmd+P also lists hosts from ~/.ssh/config (no wildcards, no Include); choosing one opens
-      a tab running `ssh HOST`. A launch config of the same name wins.
-   e. Cmd+Shift+T reopens the last closed tab: folder and fixed title, last 10.
+   a to e are done, see below.
    f. Mac manners: a Window menu (minimise Cmd+M, zoom, full screen; as NSApp's windowsMenu, so
       AppKit adds its own tab items), Cmd+, opens the config, Option+Delete-forward kills a word.
    Maybe later: Option+click moves the cursor on the prompt line; light/dark theme pair.
@@ -101,6 +93,8 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 - Profiled output. Of 2.45 s for 14 MB, parsing is 0.4 s and the kernel and `cat` 0.9 s; the rest
   is software rendering, which a Mac does not have. The window size was asked for under the
   state lock (most of the lock time); no longer.
+- Features: Cmd+Enter reuses a block's command; Shift+PageUp/PageDown and Cmd+Home/End scroll;
+  Option+Right takes a word of the suggestion; ssh hosts in Cmd+P; Cmd+Shift+T reopens a tab.
 
 ## Tried and dropped
 
@@ -127,3 +121,8 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 - Cmd+Q with several tabs and windows: the saved session keeps all of them (saving stops at the first window the system closes).
 - Copy and paste in a Mac build now use NSPasteboard instead of arboard: copy with Cmd+C (a block and a selection), paste with Cmd+V (including text with á, þ, emoji and a multi-line paste), and OSC 52 (`printf '\e]52;c;%s\a' "$(printf hi | base64)"` then Cmd+V elsewhere). Empty or non-text clipboard: Cmd+V does nothing.
 - Everything still starts and draws after the objc2 features were trimmed (only `NSView`, `NSWindow`, `NSGraphics`, `NSPasteboard` and the like are on now): tabs, Cmd+T, notifications.
+- Cmd+Enter on a selected block (click or Cmd+Up) puts its command on the prompt, after what you typed; a multi-line command stays one paste and is not run. Nothing while a command runs or in `vim`.
+- Shift+PageUp/PageDown scroll a screen, Cmd+Home/End go to the top and bottom, a selected block stays selected. In `vim` and `less` Shift+PageUp still reaches the program.
+- Option+Right takes one word of the grey suggestion, also with `option_as_alt = "none"` (it sends ESC f); with no suggestion it moves a word. Try a path with your own WORDCHARS.
+- Cmd+P lists `Host` names from ~/.ssh/config after the launch configs; choosing one opens a tab titled `ssh HOST` with blocks working. Add a host while Kubbur runs: it shows at the next Cmd+P.
+- Cmd+Shift+T after Cmd+W, the close button and `exit`: the tab comes back in the same window, same folder and fixed title. After Cmd+Q and a restart it does not (the list is not saved).
