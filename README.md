@@ -45,7 +45,7 @@ the top; click it to jump there.
 When a command that took at least `notify_after` seconds (default 10, 0 is off)
 ends while you are looking at another tab or app, its tab title gets a `*` (or `!`
 if it failed) until you come back. If another app is in front, the Mac also shows a
-notification saying how it went. Notifications need the installed app
+notification with the program and how it went, never its arguments. Notifications need the installed app
 (`bundle.sh --install`); under `cargo run` the Dock icon bounces instead.
 Ending an ssh session itself is not announced, but commands inside it are.
 
@@ -76,7 +76,8 @@ open when it quit (also after a crash), each in its folder and with its
 fixed title. Commands are not rerun and scrollback is not kept. Closing the last tab
 yourself, with Cmd+W or `exit`, means there is nothing to restore next time. It is
 kept in `session.toml` next to Kubbur's other data; a second copy running at once
-neither restores nor saves. `restore = false` turns it off.
+neither restores nor saves. `restore = false` turns it off. Starting
+with a DIR or `--launch` leaves the saved tabs alone.
 
 ## How it works
 
@@ -104,6 +105,8 @@ folder, which is deleted once the shell has read it, and starts your login shell
 - bash 4.4+ and zsh get blocks; zsh gets suggestions too. fish 4 marks its own
   prompts. Any other shell is a plain login.
 - Only interactive logins are touched, not `ssh HOST command`, tunnels, git or scp.
+- `ssh -G` is run first to see what kind of login it is, so a `Match exec` command in
+  your ssh config runs one extra time.
 - Devices that are not Unix machines (routers, switches) may reject the command. Use
   `command ssh HOST` for those, or set `ssh = false` under `[shell]`.
 - Not covered: a second `ssh` from the remote machine, `sudo -i`, `docker exec`, and

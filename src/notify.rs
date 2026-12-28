@@ -7,9 +7,6 @@ use crate::blocks::Block;
 use crate::config::Config;
 use crate::tab::format_duration;
 
-/// Longest command text shown as a notification title.
-const TITLE_CHARS: usize = 60;
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Note {
     pub title: String,
@@ -25,16 +22,25 @@ pub fn threshold(config: &Config) -> Option<Duration> {
 /// What to say about a block that just ended, if it ran for at least `min`.
 pub fn describe(block: &Block, min: Duration) -> Option<Note> {
     let duration = block.duration.filter(|d| *d >= min)?;
-    let first = block.command.as_deref().and_then(|c| c.lines().map(str::trim).find(|l| !l.is_empty()));
-    let mut title: String = first.unwrap_or("Command").chars().take(TITLE_CHARS).collect();
-    if first.is_some_and(|f| f.chars().count() > TITLE_CHARS) {
-        title.push('…');
-    }
+    let title = subject(block.command.as_deref().unwrap_or_default());
     let took = format_duration(duration);
     Some(match block.exit.filter(|code| *code != 0) {
         Some(code) => Note { title, body: format!("Failed with exit {code} after {took}"), failed: true },
         None => Note { title, body: format!("Done in {took}"), failed: false },
     })
+}
+
+/// The program and its subcommand, like "cargo build". Never more: arguments can hold
+/// passwords, and notifications end up on lock screens and shared displays.
+fn subject(command: &str) -> String {
+    let mut words = command.split_whitespace().skip_while(|w| w.contains('='));
+    let Some(program) = words.next() else { return "Command".into() };
+    let program = program.rsplit('/').next().unwrap_or(program);
+    let plain = |w: &&str| w.len() <= 20 && w.starts_with(|c: char| c.is_ascii_lowercase()) && w.chars().all(|c| c.is_ascii_lowercase() || c == '-');
+    match words.next().filter(plain) {
+        Some(sub) => format!("{program} {sub}"),
+        None => program.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -62,7 +68,7 @@ mod tests {
     #[test]
     fn says_how_it_went() {
         let done = describe(&block("make -j8", Some(125), Some(0)), TEN).unwrap();
-        assert_eq!((done.title.as_str(), done.body.as_str(), done.failed), ("make -j8", "Done in 2m 05s", false));
+        assert_eq!((done.title.as_str(), done.body.as_str(), done.failed), ("make", "Done in 2m 05s", false));
         // Shells that report no status count as success.
         assert!(!describe(&block("make", Some(10), None), TEN).unwrap().failed);
         let bad = describe(&block("make", Some(125), Some(2)), TEN).unwrap();
@@ -70,13 +76,18 @@ mod tests {
     }
 
     #[test]
-    fn the_title_is_the_first_line_cut_short() {
-        let multi = describe(&block("\n  for i in 1 2; do\n sleep 5\ndone", Some(30), Some(0)), TEN).unwrap();
-        assert_eq!(multi.title, "for i in 1 2; do");
-        let long = describe(&block(&"x".repeat(100), Some(30), Some(0)), TEN).unwrap();
-        assert_eq!(long.title.chars().count(), TITLE_CHARS + 1);
-        assert!(long.title.ends_with('…'));
-        assert_eq!(describe(&block("", Some(30), Some(0)), TEN).unwrap().title, "Command");
+    fn the_title_never_shows_arguments() {
+        for (command, title) in [
+            ("cargo build --release", "cargo build"),
+            ("RUST_LOG=x /usr/bin/make -j8", "make"),
+            ("mysql -pSECRET db", "mysql"),
+            ("curl https://user:SECRET@host", "curl"),
+            ("TOKEN=SECRET", "Command"),
+            ("\n  sleep 5\ndone", "sleep"),
+            ("", "Command"),
+        ] {
+            assert_eq!(describe(&block(command, Some(30), Some(0)), TEN).unwrap().title, title);
+        }
     }
 
     #[test]

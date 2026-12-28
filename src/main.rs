@@ -16,7 +16,7 @@ mod tab;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -32,7 +32,7 @@ use config::{Config, Launch, Theme};
 use mac::Clipboard;
 use render::Renderer;
 use restore::{Closed, Saver};
-use session::{Notice, Session, Spawn};
+use session::{Notice, Session, Size, Spawn};
 use tab::{Action, Tab};
 
 enum UserEvent {
@@ -49,6 +49,12 @@ struct Open {
     title: Option<String>,
 }
 
+fn start_shell(config: &Config, proxy: &EventLoopProxy<UserEvent>, window: &Window, spawn: Spawn) -> Result<Session, String> {
+    let (id, proxy) = (window.id(), proxy.clone());
+    Session::spawn(config, spawn, move |notice| drop(proxy.send_event(UserEvent::Session(id, notice))))
+        .map_err(|e| format!("could not start the shell: {e}"))
+}
+
 struct App {
     config: Config,
     theme: Theme,
@@ -57,7 +63,7 @@ struct App {
     warning: Option<String>,
     start_dir: Option<PathBuf>,
     start_launch: Option<Launch>,
-    /// No DIR and no --launch: reopen what was open before.
+    /// No DIR and no --launch: reopen what was open before, and remember what is open now.
     plain_start: bool,
     saver: Saver,
     /// Tabs closed by hand, for Cmd+Shift+T.
@@ -106,6 +112,14 @@ impl App {
         // Dead keys (´ then a) and other input methods arrive as IME events.
         window.set_ime_allowed(true);
 
+        // The first window waits a while for the GPU and the fonts. The shell does not need
+        // either to start, so it starts now at the configured size and is resized once the
+        // cell size is known.
+        let guess = Size { columns: config.window.columns.max(2) as usize, rows: config.window.rows.max(2) as usize };
+        let early = (self.renderer.is_none() && open.beside.is_none())
+            .then(|| start_shell(config, &self.proxy, &window, Spawn { size: guess, cell: (0, 0), dir: open.dir.clone(), run: open.run.clone() }))
+            .transpose()?;
+
         let target = match &self.renderer {
             Some(renderer) => renderer.add_window(&window)?,
             None => {
@@ -139,18 +153,14 @@ impl App {
 
         let dir_started = open.dir.clone().filter(|d| d.is_dir());
         let id = window.id();
-        let proxy = self.proxy.clone();
-        let session = Session::spawn(
-            config,
-            Spawn {
-                size,
-                cell: (metrics.cell_width as u16, metrics.cell_height as u16),
-                dir: open.dir,
-                run: open.run,
+        let cell = (metrics.cell_width as u16, metrics.cell_height as u16);
+        let session = match early {
+            Some(mut session) => {
+                session.resize(size, cell);
+                session
             },
-            move |notice| drop(proxy.send_event(UserEvent::Session(id, notice))),
-        )
-        .map_err(|e| format!("could not start the shell: {e}"))?;
+            None => start_shell(config, &self.proxy, &window, Spawn { size, cell, dir: open.dir, run: open.run })?,
+        };
 
         #[cfg(target_os = "macos")]
         {
@@ -312,13 +322,21 @@ impl App {
     }
 
     fn close(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        self.remove(event_loop, id, false);
+    }
+
+    /// `failed`: the shell ended as soon as it started.
+    fn remove(&mut self, event_loop: &ActiveEventLoop, id: WindowId, failed: bool) {
         // Cmd+W, the close button and `exit` come here; shells ending because the app quits do not count.
         if let Some(tab) = self.tabs.remove(&id).filter(|_| !self.quitting) {
             self.closed.push(tab.saved());
         }
         self.order.retain(|w| *w != id);
-        // Closing the last one is how you say you are done: nothing is saved then.
-        self.save_session();
+        // Closing the last one is how you say you are done: nothing is saved then. A shell that
+        // could not run (a typo in .zshrc or the config) says nothing about what you want back.
+        if !failed {
+            self.save_session();
+        }
         if self.tabs.is_empty() {
             event_loop.exit();
         }
@@ -396,7 +414,10 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            UserEvent::Session(id, Notice::Exited) => self.close(event_loop, id),
+            UserEvent::Session(id, Notice::Exited) => {
+                let failed = self.tabs.get(&id).is_some_and(|tab| tab.opened.elapsed() < Duration::from_secs(2));
+                self.remove(event_loop, id, failed);
+            },
             UserEvent::Session(_, Notice::Cwd) => self.save_session(),
             UserEvent::Session(id, Notice::Changed) => {
                 if let Some(tab) = self.tabs.get_mut(&id) {
@@ -570,7 +591,7 @@ fn main() {
         start_dir,
         start_launch,
         plain_start,
-        saver: Saver::new(config_restore),
+        saver: Saver::new(config_restore && plain_start),
         closed: Closed::default(),
         quitting: false,
         order: Vec::new(),
