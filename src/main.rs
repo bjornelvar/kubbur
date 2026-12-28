@@ -12,6 +12,7 @@ mod restore;
 mod search;
 mod session;
 mod tab;
+mod tint;
 mod word;
 
 use std::collections::HashMap;

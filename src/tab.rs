@@ -25,6 +25,7 @@ use crate::notify::{self, Note};
 use crate::render::{Face, Frame, Metrics, Renderer, Target};
 use crate::search::{Match, Search};
 use crate::session::{Listener, Session, Size, State};
+use crate::tint;
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
@@ -97,6 +98,9 @@ pub struct Tab {
     /// Where the shell was started, until it reports a folder of its own.
     pub start_dir: Option<std::path::PathBuf>,
     shown_title: String,
+    /// A background other than the theme's, and the host and folder it was looked up for.
+    tint: Option<Rgb>,
+    tint_for: Option<(Option<String>, Option<std::path::PathBuf>)>,
     /// A tick or a cross in front of the title while a slow command's end has gone unseen.
     unseen: Option<char>,
     pub mods: ModifiersState,
@@ -154,6 +158,8 @@ impl Tab {
             fixed_title: title,
             start_dir: None,
             shown_title: String::new(),
+            tint: None,
+            tint_for: None,
             unseen: None,
             mods: ModifiersState::empty(),
             alt_sides: (false, false),
@@ -216,6 +222,7 @@ impl Tab {
             Err(e) => self.notice(e),
         }
         self.padding = padding(config, &self.window);
+        self.tint_for = None;
         self.session.state.lock().notify_after = notify::threshold(config);
         self.fit(self.window.inner_size());
     }
@@ -276,6 +283,20 @@ impl Tab {
         }
     }
 
+    /// The theme on the background of the machine or folder this tab is in.
+    fn tinted(&mut self, theme: &Theme) -> Theme {
+        let place = place(&self.session.state.lock());
+        let mut theme = theme.clone();
+        if self.tint_for.as_ref() != Some(&place) {
+            self.tint = theme.tints.background(theme.background, place.0.as_deref(), place.1.as_deref());
+            self.tint_for = Some(place);
+            #[cfg(target_os = "macos")]
+            crate::mac::blend_title_bar(&self.window, self.tint.unwrap_or(theme.background));
+        }
+        theme.background = self.tint.unwrap_or(theme.background);
+        theme
+    }
+
     /// A slow command ended. Marks the title and returns true when nobody is looking at this tab.
     pub fn finished(&mut self, note: &Note) -> bool {
         if self.focused {
@@ -292,7 +313,7 @@ impl Tab {
             TermEvent::ClipboardStore(_, text) if self.focused => return Some(Action::Copy(text)),
             TermEvent::ColorRequest(index, reply) => {
                 let set = self.session.state.lock().term.colors()[index];
-                let [r, g, b] = set.map(from_vte).unwrap_or_else(|| indexed(theme, index));
+                let [r, g, b] = set.map(from_vte).unwrap_or_else(|| indexed(&self.tinted(theme), index));
                 self.session.reply(reply(VteRgb { r, g, b }));
             },
             TermEvent::TextAreaSizeRequest(reply) => {
@@ -988,6 +1009,7 @@ impl Tab {
         }
         self.session.acknowledge();
         self.update_title();
+        let theme = &self.tinted(theme);
         self.build(gpu, theme);
         for grow in [false, true, true] {
             if !gpu.recover_atlas(grow) {
@@ -1422,6 +1444,14 @@ fn program_name(block: &Block) -> String {
     word.rsplit('/').next().unwrap_or(word).to_string()
 }
 
+/// The machine a tab is connected to, if any, and the folder it is in on this one.
+pub fn place(state: &State) -> (Option<String>, Option<std::path::PathBuf>) {
+    let running = state.blocks.last().filter(|b| b.is_running());
+    // From inside one machine on to the next, the last one counts.
+    let host = [running, state.blocks.parent()].into_iter().flatten().find_map(|b| tint::host(b.command.as_deref()?));
+    (host.map(String::from), state.cwd.clone())
+}
+
 /// The window's title, and the shorter one for its tab.
 fn title(state: &State, fixed: Option<&str>, program: Option<&str>) -> (String, String) {
     let same = |title: String| (title.clone(), title);
@@ -1516,7 +1546,7 @@ fn from_vte(c: VteRgb) -> Rgb {
     [c.r, c.g, c.b]
 }
 
-fn mix(a: Rgb, b: Rgb, amount: f32) -> Rgb {
+pub fn mix(a: Rgb, b: Rgb, amount: f32) -> Rgb {
     std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * amount).round() as u8)
 }
 

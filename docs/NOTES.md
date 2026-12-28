@@ -43,6 +43,7 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 
 ## Try on the Mac
 
+- `ssh HOST`: the background and title bar change, and change back at `exit` and when the connection drops.
 - Word of the day: in the first tab of the day only, in front after the tabs are restored, and again the next
   day in a Kubbur that was left open. No "Last login" in any tab.
 - The font is JetBrains Mono without having it installed (it is inside the app); bold and italic

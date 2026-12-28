@@ -65,6 +65,16 @@ The first tab of the day starts with an Icelandic word, how to say it and what i
 same word shows for everyone that day; the list is [src/words.txt](src/words.txt).
 `word_of_the_day = false` turns it off.
 
+While `ssh` runs, the window has a background of its own for that machine, always the same one. The
+name picks from 12 colours, and hosts in `~/.ssh/config` do not share one until there are more than
+that. Choose your own under `[tints]`, for a host or for a folder and all inside it:
+
+    [tints]
+    production = "#2a1515"
+    "~/GitHub/app" = "#15202a"
+
+The automatic ones are never red. `ssh_tint = false` turns them off and keeps those you chose.
+
 Failed commands get a red edge and their exit code; anything over a second shows
 how long it took. When you scroll into long output its command stays pinned at
 the top; click it to jump there.

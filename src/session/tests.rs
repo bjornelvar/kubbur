@@ -681,6 +681,20 @@ fn the_login_shell_starts_quietly_below_the_greeting() {
 }
 
 #[test]
+fn a_tab_is_on_the_machine_for_as_long_as_ssh_runs() {
+    let shell = Shell::start("place", "ssh() { read x }", "", &[]);
+    let place = || crate::tab::place(&shell.session.state.lock());
+    shell.wait_prompt(0);
+    assert!(place().0.is_none() && place().1.is_some());
+    shell.session.write("ssh -p 22 me@pi\r");
+    shell.wait("ssh", |s| s.blocks.last().is_some_and(|b| b.is_running()));
+    assert_eq!(place().0.as_deref(), Some("pi"));
+    shell.session.write("\r");
+    shell.wait_prompt(1);
+    assert_eq!(place().0, None);
+}
+
+#[test]
 fn a_password_prompt_is_noticed() {
     let shell = Shell::start("password", "", "", &[]);
     shell.wait_prompt(0);

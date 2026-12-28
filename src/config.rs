@@ -1,9 +1,12 @@
 //! Config file, themes and launch configs.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
+
+use crate::tint::Tints;
 
 pub const EXAMPLE: &str = include_str!("../examples/config.toml");
 
@@ -20,11 +23,15 @@ pub struct Config {
     pub notify_after: u64,
     /// An Icelandic word in the first tab of the day.
     pub word_of_the_day: bool,
+    /// A background colour for every machine you ssh into.
+    pub ssh_tint: bool,
     pub font: Font,
     pub window: Window,
     pub shell: Shell,
     pub ask: Ask,
     pub colors: ColorOverrides,
+    /// Backgrounds by host name or folder.
+    pub tints: BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -36,11 +43,13 @@ impl Default for Config {
             option_as_alt: "none".into(),
             notify_after: 10,
             word_of_the_day: true,
+            ssh_tint: true,
             font: Font::default(),
             window: Window::default(),
             shell: Shell::default(),
             ask: Ask::default(),
             colors: ColorOverrides::default(),
+            tints: BTreeMap::new(),
         }
     }
 }
@@ -130,6 +139,7 @@ pub struct Theme {
     pub selection: Rgb,
     pub accent: Rgb,
     pub ansi: [Rgb; 16],
+    pub tints: Tints,
 }
 
 const fn hex(v: u32) -> Rgb {
@@ -150,6 +160,7 @@ const fn theme(base: [u32; 5], ansi: [u32; 16]) -> Theme {
         selection: hex(base[3]),
         accent: hex(base[4]),
         ansi: out,
+        tints: Tints { hosts: true, listed: Vec::new() },
     }
 }
 
@@ -246,6 +257,10 @@ impl Config {
             for (slot, v) in theme.ansi.iter_mut().zip(ansi) {
                 *slot = parse_hex(v)?;
             }
+        }
+        theme.tints.hosts = self.ssh_tint;
+        for (place, colour) in &self.tints {
+            theme.tints.listed.push((expand_home(place).to_string_lossy().into_owned(), parse_hex(colour)?));
         }
         Ok(theme)
     }
