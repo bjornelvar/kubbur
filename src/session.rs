@@ -485,7 +485,7 @@ fn environment(config: &Config) -> HashMap<String, String> {
         ("TERM".into(), "xterm-256color".into()),
         ("COLORTERM".into(), "truecolor".into()),
         ("TERM_PROGRAM".into(), "kubbur".into()),
-        ("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into()),
+        ("TERM_PROGRAM_VERSION".into(), crate::VERSION.into()),
     ]);
     // Finder starts apps without a locale, which breaks non-ASCII input in the shell.
     if ["LC_ALL", "LC_CTYPE", "LANG"].iter().all(|v| std::env::var_os(v).is_none_or(|v| v.is_empty())) {
