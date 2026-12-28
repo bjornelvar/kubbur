@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="128" alt="">
+
 # Kubbur
 
 A small, fast macOS terminal with command blocks. No account, no telemetry, no

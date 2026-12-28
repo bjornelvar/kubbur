@@ -26,7 +26,7 @@ app=dist/Kubbur.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "${CARGO_TARGET_DIR:-target}/release/kubbur" "$app/Contents/MacOS/"
-cp -R assets/fonts "$app/Contents/Resources/"
+cp -R assets/fonts assets/Kubbur.icns "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -34,6 +34,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Kubbur</string>
   <key>CFBundleIdentifier</key><string>dev.bjossi.kubbur</string>
   <key>CFBundleExecutable</key><string>kubbur</string>
+  <key>CFBundleIconFile</key><string>Kubbur</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$build</string>
