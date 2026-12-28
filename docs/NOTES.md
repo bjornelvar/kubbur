@@ -19,7 +19,7 @@ only the one-line Cmd+I lookup; nothing more of it.
 
 Measured on the Pi with software rendering, so only for comparison: window after about
 85 ms, idle CPU 0, memory 107 MB at start and 135 MB after output, `cat` of 14 MB in
-2.3 to 2.5 s, 77 crates in the Mac build.
+2.3 to 2.5 s, 76 crates in the Mac build.
 
 ## Known limits
 
