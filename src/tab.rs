@@ -97,7 +97,7 @@ pub struct Tab {
     /// Where the shell was started, until it reports a folder of its own.
     pub start_dir: Option<std::path::PathBuf>,
     shown_title: String,
-    /// "*" or "!" in front of the title while a slow command's end has gone unseen.
+    /// A tick or a cross in front of the title while a slow command's end has gone unseen.
     unseen: Option<char>,
     pub mods: ModifiersState,
     /// Which Option keys are held, left then right (winit reports them on the Mac only).
@@ -259,16 +259,19 @@ impl Tab {
     }
 
     fn update_title(&mut self) {
-        let title = {
+        let (title, _tab) = {
             let state = self.session.state.lock();
             title(&state, self.fixed_title.as_deref(), state.program_title().as_deref())
         };
-        let title = match self.unseen {
+        let marked = |title: String| match self.unseen {
             Some(mark) => format!("{mark} {title}"),
             None => title,
         };
+        let title = marked(title);
         if title != self.shown_title {
             self.window.set_title(&title);
+            #[cfg(target_os = "macos")]
+            crate::mac::set_tab_title(&self.window, &marked(_tab));
             self.shown_title = title;
         }
     }
@@ -278,7 +281,7 @@ impl Tab {
         if self.focused {
             return false;
         }
-        self.unseen = Some(if note.failed { '!' } else { '*' });
+        self.unseen = Some(if note.failed { '❌' } else { '✅' });
         self.update_title();
         true
     }
@@ -1419,23 +1422,36 @@ fn program_name(block: &Block) -> String {
     word.rsplit('/').next().unwrap_or(word).to_string()
 }
 
-fn title(state: &State, fixed: Option<&str>, program: Option<&str>) -> String {
-    if let Some(title) = fixed {
-        return title.to_string();
-    }
+/// The window's title, and the shorter one for its tab.
+fn title(state: &State, fixed: Option<&str>, program: Option<&str>) -> (String, String) {
+    let same = |title: String| (title.clone(), title);
+    let place = state.cwd.as_ref().map(|dir| match dir.strip_prefix(config::home()) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => dir.display().to_string(),
+    });
+    let running = state.blocks.last().filter(|b| b.is_running()).and_then(|b| b.command.as_deref());
     // Inside ssh, the session itself names the tab whether or not something is running in it.
-    let running = state.blocks.parent().or(state.blocks.last()).filter(|b| b.is_running());
-    if let Some(block) = running {
-        return match program {
-            Some(title) if !title.trim().is_empty() => title.to_string(),
-            _ if state.blocks.parent().is_some() => block.command.clone().unwrap_or_default(),
-            _ => program_name(block),
-        };
+    let session = state.blocks.parent().map(|b| b.command.clone().unwrap_or_default());
+    let icon = running.or(session.as_deref()).map(notify::icon);
+    if let Some(title) = fixed {
+        return same(icon.map_or(title.to_string(), |icon| format!("{icon} {title}")));
     }
-    match &state.cwd {
-        Some(dir) if *dir == config::home() => "~".into(),
-        Some(dir) => dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned()),
-        None => program.unwrap_or("Kubbur").to_string(),
+    if let Some(title) = program.filter(|title| icon.is_some() && !title.trim().is_empty()) {
+        return same(title.to_string());
+    }
+    let place = session.as_ref().or(place.as_ref());
+    match (running, icon, place) {
+        (Some(command), Some(icon), _) => {
+            let what = format!("{icon} {}", notify::subject(command.trim_start().trim_start_matches("sudo ")));
+            (place.map_or(what.clone(), |place| format!("{what} - {place}")), what)
+        },
+        (None, Some(icon), Some(session)) => same(format!("{icon} {session}")),
+        (_, _, Some(place)) => {
+            let name = place.rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or("/");
+            (format!("📁 kubbur - {place}"), format!("📁 {name}"))
+        },
+        _ => same(program.unwrap_or("Kubbur").to_string()),
     }
 }
 

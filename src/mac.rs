@@ -6,7 +6,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{MainThreadMarker, class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSView, NSWindow,
+    NSApplication, NSColor, NSEventModifierFlags, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSView, NSWindow,
     NSWindowOrderingMode,
 };
 use objc2_foundation::{NSBundle, NSString};
@@ -18,6 +18,25 @@ fn ns_window(window: &Window) -> Option<Retained<NSWindow>> {
     // SAFETY: winit keeps the view alive for as long as the window we borrow.
     let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
     view.window()
+}
+
+/// Gives the title bar the theme's background, without a line below it.
+pub fn blend_title_bar(window: &Window, background: [u8; 3]) {
+    let Some(window) = ns_window(window) else { return };
+    let [r, g, b] = background.map(|v| v as f64 / 255.0);
+    window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)));
+    // SAFETY: a plain setter; 1 is NSTitlebarSeparatorStyleNone.
+    unsafe { msg_send![&*window, setTitlebarSeparatorStyle: 1isize] }
+}
+
+/// The name on the tab, where there is less room than in the title bar.
+pub fn set_tab_title(window: &Window, title: &str) {
+    let Some(window) = ns_window(window) else { return };
+    // SAFETY: NSWindow.tab is an NSWindowTab, whose title is a string.
+    unsafe {
+        let tab: Retained<AnyObject> = msg_send![&*window, tab];
+        let _: () = msg_send![&*tab, setTitle: &*NSString::from_str(title)];
+    }
 }
 
 /// The winit setting for the `option_as_alt` config value.

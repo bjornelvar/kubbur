@@ -48,12 +48,16 @@ build and goes up with every commit. `echo $TERM_PROGRAM_VERSION` in a tab adds 
 | Cmd+plus / minus / 0 | text size |
 | Cmd+click | open a link (holding Cmd over it shows where it goes) |
 
+The title bar says where you are, `📁 kubbur - ~/GitHub/app`, or what is running there,
+`🐳 docker build - ~/GitHub/app`: the program and its subcommand, never its arguments. Tabs show the
+short form. A program that sets a title of its own keeps it, and so does a launch config.
+
 Failed commands get a red edge and their exit code; anything over a second shows
 how long it took. When you scroll into long output its command stays pinned at
 the top; click it to jump there.
 
 When a command that took at least `notify_after` seconds (default 10, 0 is off)
-ends while you are looking at another tab or app, its tab title gets a `*` (or `!`
+ends while you are looking at another tab or app, its tab title gets a ✅ (or ❌
 if it failed) until you come back. If another app is in front, the Mac also shows a
 notification with the program and how it went, never its arguments. Notifications need the installed app
 (`bundle.sh --install`); under `cargo run` the Dock icon bounces instead.

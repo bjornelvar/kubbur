@@ -32,7 +32,7 @@ pub fn describe(block: &Block, min: Duration) -> Option<Note> {
 
 /// The program and its subcommand, like "cargo build". Never more: arguments can hold
 /// passwords, and notifications end up on lock screens and shared displays.
-fn subject(command: &str) -> String {
+pub fn subject(command: &str) -> String {
     let mut words = command.split_whitespace().skip_while(|w| w.contains('='));
     let Some(program) = words.next() else { return "Command".into() };
     let program = program.rsplit('/').next().unwrap_or(program);
@@ -40,6 +40,24 @@ fn subject(command: &str) -> String {
     match words.next().filter(plain) {
         Some(sub) => format!("{program} {sub}"),
         None => program.to_string(),
+    }
+}
+
+/// What stands for a running command in the title.
+pub fn icon(command: &str) -> &'static str {
+    let word = command.split_whitespace().find(|w| !w.contains('=') && !matches!(*w, "sudo" | "time" | "caffeinate"));
+    match word.map_or("", |w| w.rsplit('/').next().unwrap_or(w)) {
+        "docker" | "docker-compose" | "podman" | "colima" => "🐳",
+        "ssh" | "mosh" => "🌐",
+        "cargo" | "rustc" | "rustup" => "🦀",
+        "python" | "python3" | "uv" | "pip" | "pytest" => "🐍",
+        "npm" | "npx" | "pnpm" | "yarn" | "bun" | "node" => "📦",
+        "git" | "gh" => "🌿",
+        "vim" | "nvim" | "vi" | "nano" | "emacs" | "hx" => "📝",
+        "make" | "cmake" | "ninja" | "xcodebuild" | "swift" | "go" => "🔨",
+        "brew" => "🍺",
+        "claude" => "🤖",
+        _ => "⏳",
     }
 }
 
@@ -58,6 +76,14 @@ mod tests {
     }
 
     const TEN: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn running_programs_have_an_icon() {
+        assert_eq!(icon("docker build -t app ."), "🐳");
+        assert_eq!(icon("DOCKER_BUILDKIT=1 sudo /usr/local/bin/docker run app"), "🐳");
+        assert_eq!(icon("sleep 9"), "⏳");
+        assert_eq!(icon(""), "⏳");
+    }
 
     #[test]
     fn short_and_unfinished_commands_are_silent() {

@@ -103,7 +103,7 @@ impl App {
         #[cfg(target_os = "macos")]
         let attributes = {
             use winit::platform::macos::WindowAttributesExtMacOS;
-            attributes.with_option_as_alt(mac::option_as_alt(&config.option_as_alt))
+            attributes.with_option_as_alt(mac::option_as_alt(&config.option_as_alt)).with_titlebar_transparent(true)
         };
         let window = Arc::new(event_loop.create_window(attributes).map_err(|e| e.to_string())?);
         // Dead keys (´ then a) and other input methods arrive as IME events.
@@ -170,6 +170,7 @@ impl App {
             use winit::platform::macos::WindowExtMacOS;
             // Same identifier everywhere, so any tab can be dropped into any window.
             window.set_tabbing_identifier("kubbur");
+            mac::blend_title_bar(&window, self.theme.background);
             if let Some(tab) = neighbour {
                 mac::add_tab(&tab.window, &window);
             }
@@ -389,6 +390,7 @@ impl App {
         for tab in self.tabs.values() {
             use winit::platform::macos::WindowExtMacOS;
             tab.window.set_option_as_alt(mac::option_as_alt(&self.config.option_as_alt));
+            mac::blend_title_bar(&tab.window, self.theme.background);
         }
         if let Some(gpu) = &mut self.renderer {
             gpu.set_font(self.config.font.clone());
