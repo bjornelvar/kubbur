@@ -280,8 +280,9 @@ impl App {
                 }
             },
             Action::Paste => {
-                if let Some(Ok(text)) = self.clipboard.as_mut().map(|c| c.get_text()) {
-                    tab.paste(&text);
+                match self.clipboard.as_mut().map(|c| c.get_text()) {
+                    Some(Ok(text)) => tab.paste(&text),
+                    _ => tab.paste_nothing(),
                 }
             },
             Action::SelectTab(index) => {

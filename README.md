@@ -37,6 +37,7 @@ build and goes up with every commit. `echo $TERM_PROGRAM_VERSION` in a tab adds 
 | ↑ / ↓ while a block is selected | the block above / below; ↓ past the last one, or Esc, goes back to the prompt |
 | Cmd+C | copy the selected text, or the selected block's command and output (without the icons `eza` and the like print) |
 | Cmd+Shift+C | copy the selected block's command |
+| Cmd+V | paste; with a picture on the clipboard, programs that take pictures (Claude Code) are told to fetch it |
 | Cmd+Enter | put the selected block's command on the prompt (never runs it) |
 | → or End | accept the grey history suggestion |
 | Option+→ | accept one word of it (as zsh's forward-word, so your `WORDCHARS` count) |

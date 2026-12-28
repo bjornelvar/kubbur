@@ -544,6 +544,17 @@ impl Tab {
         }
     }
 
+    /// Cmd+V with no text to paste, such as a picture. Programs that take pictures (Claude Code)
+    /// look at the clipboard themselves when they get an empty paste. Not for the shell.
+    pub fn paste_nothing(&mut self) {
+        let state = self.session.state.lock();
+        let ask = self.overlay.is_none() && !state.blocks.at_prompt() && state.term.mode().contains(TermMode::BRACKETED_PASTE);
+        drop(state);
+        if ask {
+            self.input(b"\x1b[200~\x1b[201~".to_vec());
+        }
+    }
+
     pub fn ime_commit(&mut self, text: &str) {
         self.preedit.clear();
         match &self.overlay {
