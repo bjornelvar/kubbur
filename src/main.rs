@@ -557,6 +557,8 @@ pub const VERSION: &str = match option_env!("KUBBUR_VERSION") {
     None => concat!(env!("CARGO_PKG_VERSION"), " dev"),
 };
 
+const HINT: &str = "Welcome. Cmd+↑ picks a command, Cmd+C copies it with its output. It works over ssh too.";
+
 const HELP: &str = "\
 kubbur [DIR]             open a window, optionally in DIR
 kubbur --launch NAME     open ~/.config/kubbur/launch/NAME.toml
@@ -602,6 +604,9 @@ fn main() {
     }
 
     let (config, warning) = Config::load();
+    // Said once: the folder is made further down and stays.
+    let new_here = !config::data_dir().exists();
+    let warning = warning.or(new_here.then(|| HINT.to_string()));
     let config_restore = config.restore;
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap_or_else(|e| fail(e.to_string()));
     let mut app = App {
