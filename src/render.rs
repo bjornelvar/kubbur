@@ -63,6 +63,8 @@ struct Shelf {
 #[derive(Default)]
 pub struct Frame {
     quads: Vec<Quad>,
+    /// Fills the window before anything else is drawn.
+    pub background: Rgb,
 }
 
 impl Frame {
@@ -406,7 +408,7 @@ impl Renderer {
     }
 
     /// Returns false when the frame could not be shown and should be tried again.
-    pub fn present(&mut self, target: &mut Target, window: &Arc<Window>, frame: &Frame, background: Rgb) -> bool {
+    pub fn present(&mut self, target: &mut Target, window: &Arc<Window>, frame: &Frame) -> bool {
         use wgpu::CurrentSurfaceTexture as Current;
         let texture = match target.surface.get_current_texture() {
             Current::Success(texture) => texture,
@@ -446,7 +448,7 @@ impl Renderer {
         let view = texture.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
-            let clear = background.map(|v| v as f64 / 255.0);
+            let clear = frame.background.map(|v| v as f64 / 255.0);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,

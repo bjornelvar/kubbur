@@ -1,4 +1,5 @@
-//! Deciding when a finished command is worth telling the user about.
+//! Deciding when a finished command is worth telling the user about. Where it is shown is
+//! up to the tab (title mark) and macOS, which shows no notification while Kubbur is in front.
 
 use std::time::Duration;
 

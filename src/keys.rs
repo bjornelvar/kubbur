@@ -3,6 +3,20 @@
 use alacritty_terminal::term::TermMode;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
+/// Whether the held Option/Alt keys act as Meta (ESC prefix) under the `option_as_alt` setting.
+/// Only the configured side may; the other one composes characters, as winit does for it.
+/// Not every keyboard reports sides; then neither counts as held. Other systems have no composing Option.
+pub fn alt_is_meta(setting: &str, mac: bool, left: bool, right: bool) -> bool {
+    match setting {
+        _ if !mac => true,
+        "left" => left,
+        "right" => right,
+        // winit does not look at sides for this one, so neither may we.
+        "both" => true,
+        _ => false,
+    }
+}
+
 /// `meta` says whether Alt should act as Meta (ESC prefix) rather than compose characters.
 pub fn encode(key: &Key, text: Option<&str>, mods: ModifiersState, meta: bool, mode: TermMode) -> Option<Vec<u8>> {
     let (shift, ctrl, alt) = (mods.shift_key(), mods.control_key(), mods.alt_key());
@@ -135,6 +149,19 @@ mod tests {
         // Option composes characters unless it is configured as Meta.
         assert_eq!(enc(Key::Character("@".into()), Some("@"), ModifiersState::ALT, false, normal), "@");
         assert_eq!(enc(Key::Character("b".into()), Some("b"), ModifiersState::ALT, true, normal), "\x1bb");
+    }
+
+    #[test]
+    fn only_the_configured_option_is_meta() {
+        // (setting, left held, right held) on the Mac.
+        let meta = |setting, l, r| alt_is_meta(setting, true, l, r);
+        assert!(meta("left", true, false) && !meta("left", false, true));
+        assert!(meta("right", false, true) && !meta("right", true, false));
+        assert!(meta("both", true, false) && meta("both", false, true) && meta("both", false, false));
+        assert!(!meta("none", true, true));
+        // Side unknown: composes. Elsewhere Alt is always Meta.
+        assert!(!meta("left", false, false));
+        assert!(alt_is_meta("none", false, false, false));
     }
 
     #[test]

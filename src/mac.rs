@@ -17,6 +17,17 @@ fn ns_window(window: &Window) -> Option<Retained<NSWindow>> {
     view.window()
 }
 
+/// The winit setting for the `option_as_alt` config value.
+pub fn option_as_alt(setting: &str) -> winit::platform::macos::OptionAsAlt {
+    use winit::platform::macos::OptionAsAlt;
+    match setting {
+        "left" => OptionAsAlt::OnlyLeft,
+        "right" => OptionAsAlt::OnlyRight,
+        "both" => OptionAsAlt::Both,
+        _ => OptionAsAlt::None,
+    }
+}
+
 /// Put `child` in the same tab bar as `parent`, right after it.
 pub fn add_tab(parent: &Window, child: &Window) {
     if let (Some(parent), Some(child)) = (ns_window(parent), ns_window(child)) {
@@ -55,7 +66,8 @@ pub fn groups(windows: &[&Window]) -> Vec<Vec<usize>> {
 #[link(name = "UserNotifications", kind = "framework")]
 unsafe extern "C" {}
 
-/// Show a system notification. False when that cannot work, so the caller can do something else.
+/// Show a system notification. macOS itself shows none while Kubbur is the frontmost app, so a
+/// background tab then only gets its title mark. False when that cannot work, so the caller can do something else.
 pub fn notify(title: &str, body: &str) -> bool {
     // UNUserNotificationCenter throws an exception without a bundle identifier (`cargo run`).
     if NSBundle::mainBundle().bundleIdentifier().is_none() {

@@ -62,6 +62,15 @@ struct Mouse {
     clicks: u8,
     last_report: Option<Point>,
     scroll: f64,
+    /// A left press the terminal took for itself (Cmd+click, header click); its release is ours too.
+    swallowed: bool,
+}
+
+impl Mouse {
+    /// True if this left release belongs to a press that was not reported to the program.
+    fn release_swallowed(&mut self, button: MouseButton, pressed: bool) -> bool {
+        button == MouseButton::Left && !pressed && std::mem::take(&mut self.swallowed)
+    }
 }
 
 pub struct Tab {
@@ -70,6 +79,8 @@ pub struct Tab {
     target: Target,
     metrics: Metrics,
     size: Size,
+    /// The cell size the PTY was last told, for its pixel size.
+    pty_cell: (u16, u16),
     padding: f32,
     /// Size chosen with Cmd+plus/minus, on top of the configured one.
     zoom: f32,
@@ -82,6 +93,8 @@ pub struct Tab {
     /// "*" or "!" in front of the title while a slow command's end has gone unseen.
     unseen: Option<char>,
     pub mods: ModifiersState,
+    /// Which Option keys are held, left then right (winit reports them on the Mac only).
+    pub alt_sides: (bool, bool),
     mouse: Mouse,
     overlay: Option<Overlay>,
     asks: u64,
@@ -110,6 +123,7 @@ impl Tab {
             target,
             metrics,
             size,
+            pty_cell: (metrics.cell_width as u16, metrics.cell_height as u16),
             padding,
             zoom: 0.0,
             frame: Frame::default(),
@@ -119,6 +133,7 @@ impl Tab {
             shown_title: String::new(),
             unseen: None,
             mods: ModifiersState::empty(),
+            alt_sides: (false, false),
             mouse: Mouse::default(),
             overlay: None,
             asks: 0,
@@ -158,8 +173,10 @@ impl Tab {
 
     fn fit(&mut self, window: PhysicalSize<u32>) {
         let size = grid_size(window, &self.metrics, self.padding);
-        if size != self.size {
+        // The PTY also carries the pixel size, so a new cell size matters even if the grid is the same.
+        if size != self.size || self.cell() != self.pty_cell {
             self.size = size;
+            self.pty_cell = self.cell();
             self.session.resize(size, self.cell());
         }
         self.redraw();
@@ -333,7 +350,8 @@ impl Tab {
             return None;
         }
 
-        let meta = !cfg!(target_os = "macos") || config.option_as_alt != "none";
+        let (left, right) = self.alt_sides;
+        let meta = keys::alt_is_meta(&config.option_as_alt, cfg!(target_os = "macos"), left, right);
         let mode = *self.session.state.lock().term.mode();
         let bytes = keys::encode(&event.logical_key, event.text.as_deref(), self.mods, meta, mode)?;
         self.input(bytes);
@@ -718,12 +736,18 @@ impl Tab {
             return;
         }
         self.mouse.held = pressed.then_some(button);
+        if self.mouse.release_swallowed(button, pressed) {
+            return;
+        }
         if pressed && button == MouseButton::Left {
             if self.mods.super_key() {
+                self.mouse.swallowed = true;
+                self.mouse.held = None;
                 return self.open_link();
             }
             let in_header = self.mouse.position.y < (self.padding + self.metrics.cell_height) as f64;
             if let Some(id) = self.sticky.filter(|_| in_header) {
+                self.mouse.swallowed = true;
                 self.selected = Some(id);
                 let mut state = self.session.state.lock();
                 if let Some(range) = blocks::range(&state.term, id) {
@@ -842,7 +866,7 @@ impl Tab {
         if gpu.recover_atlas() {
             self.build(gpu, theme);
         }
-        if !gpu.present(&mut self.target, &self.window, &self.frame, theme.background) {
+        if !gpu.present(&mut self.target, &self.window, &self.frame) {
             self.window.request_redraw();
         }
     }
@@ -949,7 +973,9 @@ impl Tab {
             Color::Indexed(i) => term.colors()[i as usize].map(from_vte).unwrap_or_else(|| indexed(theme, i as usize)),
             Color::Named(n) => term.colors()[n as usize].map(from_vte).unwrap_or_else(|| indexed(theme, n as usize)),
         };
+        // The theme's, or what a program set with OSC 11.
         let default_bg = color(Color::Named(NamedColor::Background));
+        frame.background = default_bg;
 
         // Backgrounds first, in runs, so glyphs may overhang their cell.
         let mut styles = Vec::with_capacity(rows * columns);
@@ -970,8 +996,8 @@ impl Tab {
                     bg = theme.selection;
                 }
                 styles.push(fg);
-                // The window is already filled with the theme's background.
-                let bg = (bg != default_bg || default_bg != theme.background).then_some(bg);
+                // The window is already filled with the default background.
+                let bg = (bg != default_bg).then_some(bg);
                 if run.map(|(_, c)| c) != bg {
                     if let Some((from, c)) = run {
                         frame.rect(pad + from as f32 * cw, row_y(row), (column - from) as f32 * cw, ch, c, 1.0);
@@ -1260,7 +1286,8 @@ fn url_at(text: &[char], at: usize) -> Option<String> {
     let to = text[at..].iter().position(|c| stop(*c)).map_or(text.len(), |i| at + i);
     let word: String = text[from..to].iter().collect();
     // The URL may start mid-word, as in "(https://…" or "url=https://…".
-    let (index, _) = ["https://", "http://"].iter().filter_map(|s| word.rmatch_indices(s).next()).max()?;
+    // The leftmost scheme, so a URL inside another one's query stays part of it.
+    let (index, _) = ["https://", "http://"].iter().filter_map(|s| word.match_indices(s).next()).min()?;
     let mut url = &word[index..];
     loop {
         let unbalanced = url.ends_with(')') && url.matches(')').count() > url.matches('(').count();
@@ -1318,6 +1345,22 @@ mod tests {
         assert_eq!(find(text, "b.is").as_deref(), Some("http://b.is"));
         assert_eq!(find(text, "done"), None);
         assert_eq!(find("see ftp://x", "ftp"), None);
+        let nested = "go https://a.com/cb?r=https://b.com/x now";
+        let whole = Some("https://a.com/cb?r=https://b.com/x");
+        assert_eq!(find(nested, "a.com").as_deref(), whole);
+        assert_eq!(find(nested, "b.com").as_deref(), whole);
+        assert_eq!(find("(https://web.archive.org/web/1/http://c.is)", "c.is").as_deref(), Some("https://web.archive.org/web/1/http://c.is"));
+    }
+
+    #[test]
+    fn swallowed_press_swallows_release() {
+        let mut mouse = Mouse::default();
+        assert!(!mouse.release_swallowed(MouseButton::Left, false));
+        mouse.swallowed = true;
+        assert!(!mouse.release_swallowed(MouseButton::Right, false));
+        assert!(!mouse.release_swallowed(MouseButton::Left, true));
+        assert!(mouse.release_swallowed(MouseButton::Left, false));
+        assert!(!mouse.release_swallowed(MouseButton::Left, false));
     }
 
     #[test]

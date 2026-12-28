@@ -36,10 +36,10 @@ the top; click it to jump there.
 
 When a command that took at least `notify_after` seconds (default 10, 0 is off)
 ends while you are looking at another tab or app, its tab title gets a `*` (or `!`
-if it failed) until you come back, and on the Mac a notification says how it went.
-Notifications need the installed app (`bundle.sh --install`); under `cargo run` the
-Dock icon bounces instead. Ending an ssh session itself is not announced, but
-commands inside it are.
+if it failed) until you come back. If another app is in front, the Mac also shows a
+notification saying how it went. Notifications need the installed app
+(`bundle.sh --install`); under `cargo run` the Dock icon bounces instead.
+Ending an ssh session itself is not announced, but commands inside it are.
 
 ## Ask
 

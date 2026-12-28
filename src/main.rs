@@ -21,6 +21,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::keyboard::ModifiersKeyState;
 use winit::window::{Window, WindowId};
 
 use config::{Config, Launch, Theme};
@@ -54,6 +55,8 @@ struct App {
     /// No DIR and no --launch: reopen what was open before.
     plain_start: bool,
     saver: Saver,
+    /// A window was destroyed under us, which is how Cmd+Q ends: stop saving, keep the file.
+    quitting: bool,
     /// Windows in the order they were opened, so what is saved does not shuffle.
     order: Vec<WindowId>,
     renderer: Option<Renderer>,
@@ -89,13 +92,8 @@ impl App {
             .with_theme(Some(if dark { winit::window::Theme::Dark } else { winit::window::Theme::Light }));
         #[cfg(target_os = "macos")]
         let attributes = {
-            use winit::platform::macos::{OptionAsAlt, WindowAttributesExtMacOS};
-            attributes.with_option_as_alt(match config.option_as_alt.as_str() {
-                "left" => OptionAsAlt::OnlyLeft,
-                "right" => OptionAsAlt::OnlyRight,
-                "both" => OptionAsAlt::Both,
-                _ => OptionAsAlt::None,
-            })
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attributes.with_option_as_alt(mac::option_as_alt(&config.option_as_alt))
         };
         let window = Arc::new(event_loop.create_window(attributes).map_err(|e| e.to_string())?);
         // Dead keys (´ then a) and other input methods arrive as IME events.
@@ -277,10 +275,11 @@ impl App {
     }
 
     /// Writes the open windows and tabs if they differ from what the file has. Called when
-    /// something relevant changes, never for output. On Cmd+Q the Mac ends the process
-    /// without closing our tabs one by one, so nothing runs here and the file stays as it was.
+    /// something relevant changes, never for output. On Cmd+Q winit closes the windows one by
+    /// one (`notify_windows_of_exit`) and the rest see Focused events and fewer tabs, so once
+    /// that has started nothing more is saved and the file stays as it was before.
     fn save_session(&mut self) {
-        if !self.saver.active() {
+        if !self.saver.active() || self.quitting {
             return;
         }
         let tabs: Vec<&Tab> = self.order.iter().filter_map(|id| self.tabs.get(id)).collect();
@@ -309,6 +308,12 @@ impl App {
         }
         self.theme = config.theme().expect("checked when loading");
         self.config = config;
+        // The attribute is only read at window creation; set it again on the open windows.
+        #[cfg(target_os = "macos")]
+        for tab in self.tabs.values() {
+            use winit::platform::macos::WindowExtMacOS;
+            tab.window.set_option_as_alt(mac::option_as_alt(&self.config.option_as_alt));
+        }
         if let Some(gpu) = &mut self.renderer {
             gpu.set_font(self.config.font.clone());
             for tab in self.tabs.values_mut() {
@@ -372,6 +377,10 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // Tabs we close ourselves are gone from `tabs` by now; one still here was closed by the system.
+        if matches!(event, WindowEvent::Destroyed) && self.tabs.contains_key(&id) {
+            self.quitting = true;
+        }
         let (Some(tab), Some(gpu)) = (self.tabs.get_mut(&id), self.renderer.as_mut()) else { return };
         match event {
             WindowEvent::RedrawRequested => tab.draw(gpu, &self.theme),
@@ -380,7 +389,13 @@ impl ApplicationHandler<UserEvent> for App {
                     self.act(event_loop, id, action);
                 }
             },
-            WindowEvent::ModifiersChanged(mods) => tab.mods = mods.state(),
+            WindowEvent::ModifiersChanged(mods) => {
+                tab.mods = mods.state();
+                tab.alt_sides = (
+                    mods.lalt_state() == ModifiersKeyState::Pressed,
+                    mods.ralt_state() == ModifiersKeyState::Pressed,
+                );
+            },
             WindowEvent::Ime(Ime::Commit(text)) => tab.ime_commit(&text),
             WindowEvent::Ime(Ime::Preedit(text, _)) => tab.ime_preedit(text),
             WindowEvent::CursorMoved { position, .. } => tab.mouse_moved(position),
@@ -463,6 +478,7 @@ fn main() {
         start_launch,
         plain_start,
         saver: Saver::new(config_restore),
+        quitting: false,
         order: Vec::new(),
         renderer: None,
         tabs: HashMap::new(),

@@ -80,6 +80,9 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
   ksh_arrays, err_exit and a remote `set -u`; no temp folder left behind; long commands are
   not cut inside an escape; suggestions no longer scan the history on every key; the ssh
   command is 7.9 KB, under Dropbear's 9000. Tested that no shell option of yours changes.
+- Window/input review fixes: Option as Alt per side, URLs inside URLs, stray mouse release
+  after Cmd+click, pixel size after a display change, OSC 11 fills the whole window, Cmd+Q
+  could save a half-closed session.
 
 ## Tried and dropped
 
@@ -93,3 +96,7 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
   works either way.
 - Quit with Cmd+Q and start again: same windows, tabs in the same order, same folders.
   Also after dragging a tab to another window.
+- option_as_alt = "left" or "right" with an Icelandic layout: the other Option still composes @ | { } [ ] without ESC. Edit the config while running: open windows follow at once.
+- Cmd+click a URL inside another URL (`?r=https://b.com`), on both parts; Cmd+click in `vim` with mouse on, no stray release.
+- Move a window to a display with another scale: `stty size` fine and `printf '\e[14t'` (pixel size) follows.
+- Cmd+Q with several tabs and windows: the saved session keeps all of them (saving stops at the first window the system closes).
