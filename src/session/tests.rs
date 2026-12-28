@@ -735,6 +735,22 @@ fn a_blank_line_from_the_prompt_is_not_left_on_top() {
 }
 
 #[test]
+fn nor_is_one_that_comes_after_the_mark() {
+    // In a new tab Kubbur's hook is still the first, and the prompt's own prints its line after it.
+    let draw = |before: &str, blank: &str| {
+        let (mut state, _sent) = bare_state();
+        state.advance(format!("{before}\x1b]133;A;kubbur=local\x07{blank}~/dir\r\n> \x1b]133;B\x07").as_bytes());
+        let cursor = state.term.grid().cursor.point;
+        (screen(&state).trim_end().to_string(), cursor.line.0, cursor.column.0, state.term.history_size(), line_tag(&state, 0))
+    };
+    assert_eq!(draw("", "\r\n"), ("~/dir\n>".into(), 1, 2, 0, Some(0)));
+    assert_eq!(draw("", ""), draw("", "\r\n"));
+    // Below something it stays, and so do more of them.
+    assert_eq!(draw("a\r\n", "\r\n").1, 3);
+    assert_eq!(draw("", "\r\n\r\n").1, 3);
+}
+
+#[test]
 fn a_password_prompt_is_noticed() {
     let shell = Shell::start("password", "", "", &[]);
     shell.wait_prompt(0);

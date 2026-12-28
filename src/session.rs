@@ -268,6 +268,21 @@ impl State {
         }
     }
 
+    /// The same for a first prompt that prints its blank line after the mark: in a new tab Kubbur's
+    /// hook still runs before the prompt's own. The prompt is there by now, so it moves up.
+    fn lift_prompt(&mut self) {
+        let grid = self.term.grid();
+        let cursor = grid.cursor.point;
+        let blank = |line| (0..grid.columns()).all(|c| grid[Line(line)][Column(c)].is_empty());
+        if grid.history_size() == 0 && cursor.line >= Line(1) && blank(0) && !blank(1) {
+            self.term.goto(0, 0);
+            self.term.delete_lines(1);
+            // Where the blank line went.
+            self.clear_history();
+            self.term.goto(cursor.line.0 - 1, cursor.column.0);
+        }
+    }
+
     fn mark(&mut self, mark: Mark) {
         // A prompt or command starting ends whatever frame was being drawn, and the text
         // before the mark must be on the grid first or the tag lands on the wrong cells.
@@ -292,6 +307,7 @@ impl State {
                 if self.input.1 > 1 {
                     return;
                 }
+                self.lift_prompt();
                 if let Some(command) = self.queued.pop_front() {
                     let _ = self.listener.writer.send(Out::Input(format!("{command}\r").into_bytes()));
                 }
