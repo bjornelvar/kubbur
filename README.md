@@ -30,7 +30,7 @@ build and goes up with every commit. `echo $TERM_PROGRAM_VERSION` in a tab adds 
 | drag a tab | reorder, pull out into a window, drop into another |
 | Shift+PageUp / PageDown, Cmd+Home / End | scroll a screen, or to the top or bottom (not in full-screen programs) |
 | Cmd+↑ / Cmd+↓, or click | select a block |
-| Cmd+C | copy the selected text, or the selected block's output |
+| Cmd+C | copy the selected text, or the selected block's command and output (without the icons `eza` and the like print) |
 | Cmd+Shift+C | copy the selected block's command |
 | Cmd+Enter | put the selected block's command on the prompt (never runs it) |
 | → or End | accept the grey history suggestion |

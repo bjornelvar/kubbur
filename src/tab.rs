@@ -492,14 +492,10 @@ impl Tab {
         let mut state = self.session.state.lock();
         state.tidy_all();
         if let Some(text) = state.term.selection_to_string().filter(|t| !t.is_empty()) {
-            return Some(text);
+            return Some(blocks::without_icons(&text));
         }
-        let id = self.selected?;
-        if command {
-            state.blocks.get(id)?.command.clone()
-        } else {
-            blocks::output_text(&state.term, id)
-        }
+        let block = state.blocks.get(self.selected?)?;
+        if command { block.command.clone() } else { blocks::copy_text(&state.term, block) }
     }
 
     pub fn paste(&mut self, text: &str) {

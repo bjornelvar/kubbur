@@ -7,7 +7,7 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 
 use super::*;
-use crate::blocks::{block_at, output_text, range};
+use crate::blocks::{block_at, copy_text, output_text, range};
 
 const SIZE: Size = Size { columns: 60, rows: 12 };
 
@@ -101,6 +101,18 @@ fn commands_become_blocks() {
     // Pressing Enter on an empty prompt runs nothing.
     assert!(state.blocks.get(2).unwrap().command.is_none());
     assert!(output_text(&state.term, 3).unwrap().starts_with("no newline"));
+}
+
+#[test]
+fn copying_a_block_takes_the_command_and_its_output() {
+    let shell = Shell::start("copy", "", "", &[]);
+    shell.wait_prompt(0);
+    shell.run(r"printf '\ue5fb src\n'", 1);
+    shell.run("true", 2);
+    let state = shell.session.state.lock();
+    let copy = |id| copy_text(&state.term, state.blocks.get(id).unwrap()).unwrap();
+    assert_eq!(copy(0), "printf '\\ue5fb src\\n'\nsrc");
+    assert_eq!(copy(1), "true");
 }
 
 #[test]

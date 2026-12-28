@@ -296,6 +296,28 @@ pub fn output_text<T>(term: &Term<T>, id: u64) -> Option<String> {
     Some(text.trim_end().to_string())
 }
 
+/// A block's command and output, for the clipboard. The command is kept exactly as it was.
+pub fn copy_text<T>(term: &Term<T>, block: &Block) -> Option<String> {
+    let parts = [block.command.clone(), output_text(term, block.id).map(|text| without_icons(&text))];
+    let parts: Vec<String> = parts.into_iter().flatten().filter(|text| !text.is_empty()).collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// Text off the screen without the icons `eza` and prompts print, nor the space after each. They are
+/// private characters of Nerd Fonts, and mean nothing or show as boxes where they are pasted.
+pub fn without_icons(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}') {
+            chars.next_if_eq(&' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// The nearest block that ran a command, before or after `from`.
 pub fn neighbour<T>(term: &Term<T>, blocks: &Blocks, from: Option<u64>, back: bool) -> Option<u64> {
     let mut seen = Vec::new();
@@ -328,5 +350,11 @@ mod tests {
         blocks.begin(Source::Local);
         let block = blocks.get(id).unwrap();
         assert!(!block.is_running() && block.exit.is_none() && block.duration.is_some());
+    }
+
+    #[test]
+    fn icons_are_not_copied() {
+        assert_eq!(without_icons("\u{e5fb} .git   \u{f08de} src\n\u{f02a2} .gitignore"), ".git   src\n.gitignore");
+        assert_eq!(without_icons("\u{e0a0}main  þú 日本 🎉 ─ é"), "main  þú 日本 🎉 ─ é");
     }
 }

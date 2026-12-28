@@ -56,6 +56,7 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 - Move a window to a display with another scale: `stty size` fine and `printf '\e[14t'` (pixel size) follows.
 - Cmd+Q with several tabs and windows: the saved session keeps all of them (saving stops at the first window the system closes).
 - Copy and paste in a Mac build now use NSPasteboard instead of arboard: copy with Cmd+C (a block and a selection), paste with Cmd+V (including text with á, þ, emoji and a multi-line paste), and OSC 52 (`printf '\e]52;c;%s\a' "$(printf hi | base64)"` then Cmd+V elsewhere). Empty or non-text clipboard: Cmd+V does nothing.
+- Cmd+C on a selected block gives the command, then its output; on a selection just that text. After `ls` neither has icons in it.
 - OSC 52 only counts from the tab in use: `sleep 3; printf '\e]52;c;%s\a' "$(printf hidden | base64)"`, go to another tab before it ends, Cmd+V there: still what you copied before.
 - The app is signed with the hardened runtime: it starts and draws, and `osascript -e 'tell application "Finder" to get name of home'` in a tab works or asks first. If it is refused, the app needs the apple-events entitlement.
 - Everything still starts and draws after the objc2 features were trimmed (only `NSView`, `NSWindow`, `NSGraphics`, `NSPasteboard` and the like are on now): tabs, Cmd+T, notifications.
