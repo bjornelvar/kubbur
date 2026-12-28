@@ -1,7 +1,7 @@
 # Kubbur bash integration, used at the far end of ssh. Started as an rcfile, so
 # first do what a login shell would have done.
 [[ -n "$KUBBUR_TEMP" ]] && command rm -rf -- "$KUBBUR_TEMP"
-__kubbur_name="$KUBBUR_NAME"
+__kubbur_name="${KUBBUR_NAME-}"
 unset KUBBUR_TEMP KUBBUR_NAME
 [[ -r /etc/profile ]] && . /etc/profile
 for __kubbur_file in ~/.bash_profile ~/.bash_login ~/.profile; do
@@ -11,6 +11,7 @@ for __kubbur_file in ~/.bash_profile ~/.bash_login ~/.profile; do
   fi
 done
 unset __kubbur_file
+# From here on the profile's "set -u" and "set -e" apply to our functions too.
 logout() { exit "$@"; }
 
 # First in PROMPT_COMMAND, to see the real exit status.
@@ -24,7 +25,7 @@ __kubbur_status() {
 __kubbur_prompt() {
   local code=$?
   __kubbur_seen=$(HISTTIMEFORMAT='' builtin history 1)
-  [[ "$PS1" == *'133;B'* ]] || PS1+='\[\e]133;B\a\]'
+  [[ "${PS1-}" == *'133;B'* ]] || PS1="${PS1-}"'\[\e]133;B\a\]'
   printf '\e]133;A;kubbur=%s\a' "$__kubbur_name"
   return "$code"
 }
@@ -34,7 +35,7 @@ __kubbur_run() {
   entry=$(HISTTIMEFORMAT='' builtin history 1)
   # No new history entry means a repeat, or a command deliberately kept out of
   # history. Kubbur then reads the command off the screen instead.
-  if [[ "$entry" != "$__kubbur_seen" && "$entry" =~ ^\ *[0-9]+[*\ ]\ (.*)$ ]]; then
+  if [[ "$entry" != "${__kubbur_seen-}" && "$entry" =~ ^\ *[0-9]+[*\ ]\ (.*)$ ]]; then
     args="${BASH_REMATCH[1]:0:8000}"
     args="${args//'%'/%25}"
     args="${args//$'\n'/%0a}"
@@ -48,10 +49,10 @@ __kubbur_run() {
 
 # PS0, which runs just before a command does, needs bash 4.4.
 if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )); then
-  PS0='$(__kubbur_run >/dev/tty)'"$PS0"
+  PS0='$(__kubbur_run >/dev/tty)'"${PS0-}"
   if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )); then
-    PROMPT_COMMAND=(__kubbur_status "${PROMPT_COMMAND[@]}" __kubbur_prompt)
+    PROMPT_COMMAND=(__kubbur_status ${PROMPT_COMMAND[@]+"${PROMPT_COMMAND[@]}"} __kubbur_prompt)
   else
-    PROMPT_COMMAND=$'__kubbur_status\n'"$PROMPT_COMMAND"$'\n__kubbur_prompt'
+    PROMPT_COMMAND=$'__kubbur_status\n'"${PROMPT_COMMAND-}"$'\n__kubbur_prompt'
   fi
 fi

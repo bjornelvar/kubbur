@@ -1,5 +1,11 @@
 # Kubbur zsh integration: marks prompts and commands so the terminal can build
 # blocks, and shows history suggestions while you type.
+#
+# Everything here runs among your own options (ksh_arrays, err_exit, xtrace...),
+# so each function starts with emulate. Lines between "# [local]" and "# [end]"
+# are left out of what is sent over ssh.
+#
+# No emulate out here: it would change the options of your shell itself.
 
 typeset -g _kubbur_running=0
 typeset -g _kubbur_suggest="${KUBBUR_SUGGESTIONS:-1}"
@@ -23,7 +29,13 @@ _kubbur_encode() {
 
 _kubbur_precmd() {
   local code=$? REPLY
-  emulate -L zsh
+  emulate -L zsh -o no_xtrace
+  # See _kubbur_before_exec.
+  if (( _kubbur_replaced )); then
+    _kubbur_replaced=0
+    unset KUBBUR_ZDOTDIR KUBBUR_SUGGESTIONS KUBBUR_SSH KUBBUR_NAME
+    if (( $#_kubbur_zdotdir )); then ZDOTDIR="$_kubbur_zdotdir[1]"; else unset ZDOTDIR; fi
+  fi
   if (( _kubbur_running )); then
     _kubbur_running=0
     print -rn -- $'\e]133;D;'"$code;kubbur=$_kubbur_name"$'\a'
@@ -36,33 +48,77 @@ _kubbur_precmd() {
 }
 
 _kubbur_preexec() {
-  emulate -L zsh
+  emulate -L zsh -o no_xtrace
   local REPLY
   _kubbur_running=1
-  _kubbur_encode "$1"
-  print -rn -- $'\e]133;C;cmdline_url='"${REPLY[1,8000]}"$'\a'
+  _kubbur_encode "${1[1,8000]}"
+  print -rn -- $'\e]133;C;cmdline_url='"$REPLY"$'\a'
+  # $3 is the command with aliases expanded.
+  [[ $_kubbur_name == local ]] && _kubbur_before_exec "$3"
 }
 
-_kubbur_line_init() { print -rn -- $'\e]133;B\a' }
+_kubbur_line_init() {
+  emulate -L zsh -o no_xtrace
+  _kubbur_prev="" _kubbur_hit=""
+  print -rn -- $'\e]133;B\a'
+}
+
+# [local]
+# `exec zsh` starts a shell that never goes through zshenv's ZDOTDIR trick, so
+# it would have no integration. Set the environment up again for it; if the
+# shell was not replaced after all, the next precmd takes this back. Far away
+# over ssh the files are gone, so nothing is done there.
+_kubbur_before_exec() {
+  local -a w=(${(Q)${(z)1}})
+  if [[ "$w[1,2]" != "omz reload" ]]; then
+    [[ $w[1] == exec ]] || return 0
+    shift w
+    while [[ $w[1] == -* ]]; do
+      [[ $w[1] == -*a ]] && shift w
+      shift w
+    done
+    [[ $w[1] == \$(SHELL|\{SHELL\}) ]] && w[1]="$SHELL"
+    [[ ${w[1]:t} == zsh ]] || return 0
+  fi
+  _kubbur_replaced=1
+  if (( $+ZDOTDIR )); then
+    _kubbur_zdotdir=("$ZDOTDIR")
+    export KUBBUR_ZDOTDIR="$ZDOTDIR"
+  else
+    _kubbur_zdotdir=()
+  fi
+  export ZDOTDIR="$_kubbur_dir" KUBBUR_SUGGESTIONS="$_kubbur_suggest" KUBBUR_SSH="$_kubbur_ssh" KUBBUR_NAME="$_kubbur_name"
+}
+# [end]
 
 # --- suggestions -----------------------------------------------------------
 
 _kubbur_clear_ghost() {
   [[ -n "$_kubbur_ghost" ]] || return 0
+  emulate -L zsh
   _kubbur_ghost=""
   POSTDISPLAY=""
   region_highlight=("${(@)region_highlight:#*memo=kubbur}")
 }
 
+_kubbur_lookup() { REPLY="${history[(r)${(b)BUFFER}*]}" }
+
 _kubbur_redraw() {
-  emulate -L zsh
+  emulate -L zsh -o no_xtrace
   setopt extended_glob
   _kubbur_clear_ghost
   # Only for a single line being edited at its end; never while text is pending
   # (a paste) and never when another plugin is already using the space.
   (( CURSOR == $#BUFFER && $#BUFFER > 1 && ! PENDING )) || return 0
   [[ "$BUFFER" != *$'\n'* && -z "$POSTDISPLAY" ]] || return 0
-  local match="${history[(r)${(b)BUFFER}*]}"
+  # Scanning the history is slow. Text that only grew since the last lookup has
+  # no match if that had none, and keeps it while the match still starts with it.
+  local REPLY match="$_kubbur_hit"
+  if [[ -z "$_kubbur_prev" || "$BUFFER" != "$_kubbur_prev"* ]] || [[ -n "$match" && "$match" != "$BUFFER"* ]]; then
+    _kubbur_lookup
+    match="$REPLY"
+  fi
+  _kubbur_prev="$BUFFER" _kubbur_hit="$match"
   [[ -n "$match" && "$match" != "$BUFFER" && "$match" != *$'\n'* ]] || return 0
   _kubbur_ghost="${match#"$BUFFER"}"
   POSTDISPLAY="$_kubbur_ghost"
@@ -70,6 +126,7 @@ _kubbur_redraw() {
 }
 
 _kubbur_accept() {
+  emulate -L zsh -o no_xtrace
   if [[ -n "$_kubbur_ghost" ]] && (( CURSOR == $#BUFFER )); then
     local ghost="$_kubbur_ghost"
     _kubbur_clear_ghost
@@ -80,12 +137,14 @@ _kubbur_accept() {
   fi
 }
 
+# [local]
 # --- ssh -------------------------------------------------------------------
 
 # Interactive logins get this same integration on the other end. Anything else
 # (a remote command, a tunnel, piped input) goes to ssh untouched. To bypass it
 # once: command ssh HOST
 _kubbur_ssh() {
+  emulate -L zsh
   if _kubbur_ssh_is_login "$@"; then
     command ssh -t "$@" "$(<"$_kubbur_dir/ssh-command")"
   else
@@ -121,10 +180,13 @@ _kubbur_ssh_is_login() {
   [[ "$settings" != *$'\n'(remotecommand\ |requesttty\ (no|false)|user\ git|sessiontype\ (none|subsystem))* ]]
 }
 
+# [end]
+
 # --- setup, run at the first prompt so it comes after your .zshrc ----------
 
 _kubbur_setup() {
   local code=$?
+  emulate -L zsh -o no_xtrace
   add-zsh-hook -d precmd _kubbur_setup
   add-zsh-hook precmd _kubbur_precmd
   add-zsh-hook preexec _kubbur_preexec

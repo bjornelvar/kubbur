@@ -102,13 +102,15 @@ fn blocks_survive_scrolling_and_resizing() {
     let numbers = (1..=40).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
     for columns in [60, 25, 90, 60] {
         shell.session.resize(Size { columns, rows: 12 }, (8, 16));
+        // Give zsh time to redraw its prompt, which must not disturb the blocks.
         std::thread::sleep(Duration::from_millis(150));
-        let state = shell.session.state.lock();
-        assert_eq!(output_text(&state.term, 0).unwrap(), long, "at {columns} columns");
-        assert_eq!(output_text(&state.term, 1).unwrap(), numbers, "at {columns} columns");
-        let r = range(&state.term, 1).unwrap();
-        assert_eq!(block_at(&state.term, r.end), Some(1));
-        assert_eq!(block_at(&state.term, Line(r.start.0 - 1)), Some(0));
+        shell.wait(&format!("blocks intact at {columns} columns"), |s| {
+            let Some(r) = range(&s.term, 1) else { return false };
+            output_text(&s.term, 0).as_deref() == Some(long.as_str())
+                && output_text(&s.term, 1).as_deref() == Some(numbers.as_str())
+                && block_at(&s.term, r.end) == Some(1)
+                && block_at(&s.term, Line(r.start.0 - 1)) == Some(0)
+        });
     }
 }
 
@@ -329,4 +331,160 @@ fn ending_an_ssh_session_is_not_announced() {
     let notes = shell.notes.lock().unwrap();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(notes[0].title, "sleep 1.1");
+}
+
+fn zsh_path() -> &'static str {
+    if std::path::Path::new("/usr/bin/zsh").exists() { "/usr/bin/zsh" } else { "/bin/zsh" }
+}
+
+#[test]
+fn your_shell_options_are_left_alone() {
+    // Compare with a shell that Kubbur has nothing to do with, both while .zshrc
+    // runs and at the prompt.
+    let rc = "N=${N-kubbur}
+        unsetopt > ~/rc.$N
+        at_prompt() { unsetopt > ~/prompt.$N; [[ $N == kubbur ]] || exit }
+        precmd_functions+=(at_prompt)";
+    let shell = Shell::start("options", rc, "", &[]);
+    shell.wait_prompt(0);
+    shell.run("N=plain zsh -i", 1);
+    shell.run("diff ~/rc.plain ~/rc.kubbur && diff ~/prompt.plain ~/prompt.kubbur && echo same", 2);
+    assert_eq!(output_text(&shell.session.state.lock().term, 1).unwrap(), "same");
+}
+
+#[test]
+fn exec_zsh_keeps_the_integration() {
+    let rc = format!("export SHELL={}; alias rz='exec zsh -l'", zsh_path());
+    let shell = Shell::start("exec", &rc, "", &[]);
+    shell.wait_prompt(0);
+    let absolute = format!("exec {} -i", zsh_path());
+    let forms = ["exec zsh", "exec -l zsh", "exec -a myzsh zsh -l", "exec $SHELL", "exec \"$SHELL\" -l", "exec ${SHELL}", "rz", &absolute];
+    for (i, form) in forms.iter().enumerate() {
+        let id = 2 * i as u64;
+        shell.session.write(format!("{form}\r"));
+        shell.wait_prompt(id + 1);
+        shell.run("echo still here", id + 2);
+        let state = shell.session.state.lock();
+        let block = state.blocks.get(id).unwrap();
+        assert!(!block.is_running() && block.exit.is_none(), "{form}: {block:?}");
+        assert_eq!(output_text(&state.term, id + 1).unwrap(), "still here", "{form}");
+    }
+    assert!(shell.notes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_exec_is_undone_and_zdotdir_is_kept() {
+    // The user's own ZDOTDIR must come back after we borrowed ZDOTDIR for an exec.
+    let rc = "mkdir -p ~/zd; export ZDOTDIR=~/zd; echo \"PS1='%% '; MARK=zd\" > ~/zd/.zshrc; \
+              omz() { print \"during:${KUBBUR_NAME-unset}:${KUBBUR_ZDOTDIR-unset}\" }";
+    let shell = Shell::start("exec-undo", rc, "", &[]);
+    shell.wait_prompt(0);
+    shell.run("omz reload", 1);
+    shell.run("echo after:${KUBBUR_NAME-unset}:${ZDOTDIR##*/}", 2);
+    shell.run("exec zsh", 3);
+    shell.run("echo $MARK ${ZDOTDIR##*/} ${KUBBUR_ZDOTDIR-unset}", 4);
+    let state = shell.session.state.lock();
+    let out = output_text(&state.term, 0).unwrap();
+    assert!(out.starts_with("during:local:") && out.ends_with("/zd"), "{out}");
+    assert_eq!(output_text(&state.term, 1).unwrap(), "after:unset:zd");
+    // The new shell read the user's own .zshrc through our files, and cleaned up.
+    assert_eq!(output_text(&state.term, 3).unwrap(), "zd zd unset");
+}
+
+#[test]
+fn setup_survives_ksh_arrays() {
+    let shell = Shell::start("ksh", "setopt ksh_arrays", "echo rsync -av host:b\n", &[]);
+    shell.wait_prompt(0);
+    shell.session.write("echo rs");
+    shell.wait("suggestion", |s| screen(s).contains("% echo rsync -av host:b"));
+    shell.session.write("\x15");
+    shell.run("echo hello", 1);
+    assert_eq!(command(&shell, 0).0, "echo hello");
+    assert_eq!(output_text(&shell.session.state.lock().term, 0).unwrap(), "hello");
+}
+
+#[test]
+fn setup_survives_err_exit() {
+    let shell = Shell::start("errexit", "setopt err_exit err_return", "", &[]);
+    shell.wait_prompt(0);
+    shell.run("echo hello", 1);
+    shell.run("echo again", 2);
+    assert_eq!(output_text(&shell.session.state.lock().term, 1).unwrap(), "again");
+}
+
+#[test]
+fn long_commands_are_cut_before_they_are_encoded() {
+    let shell = Shell::start("long", "", "", &[]);
+    shell.wait_prompt(0);
+    // Encoded, every % is three characters, so a cut at 8000 would fall inside one.
+    shell.run(&format!(": x{}", "%".repeat(8100)), 1);
+    assert_eq!(command(&shell, 0).0.chars().count(), 8000);
+}
+
+#[test]
+fn suggestions_are_not_looked_up_again_for_text_that_only_grew() {
+    // Counts the history scans through a wrapper of the lookup function.
+    let rc = "functions[_kubbur_real]=$functions[_kubbur_lookup]\n\
+              _kubbur_lookup() { print x >> ~/lookups; _kubbur_real }";
+    let shell = Shell::start("lookups", rc, "echo rsync -av host:b\nls\n", &[]);
+    shell.wait_prompt(0);
+    let lookups = || std::fs::read_to_string(shell_home("lookups").join("lookups")).unwrap_or_default().lines().count();
+    let type_slowly = |text: &str| {
+        for c in text.chars() {
+            shell.session.write(c.to_string());
+            std::thread::sleep(Duration::from_millis(60));
+        }
+    };
+    // One scan at "ec", and "ech" and "echo" still start the same match.
+    type_slowly("echo");
+    shell.wait("suggestion", |s| screen(s).contains("% echo rsync -av host:b"));
+    assert_eq!(lookups(), 1);
+    // "qq" finds nothing; "qqq" cannot either.
+    shell.session.write("\x15");
+    type_slowly("qqqq");
+    shell.wait("typed", |s| screen(s).contains("% qqqq"));
+    assert_eq!(lookups(), 2);
+    // Anything else is looked up again, and the next line starts fresh.
+    type_slowly("\x7f");
+    assert_eq!(lookups(), 3);
+    shell.session.write("\x15");
+    type_slowly("ls");
+    shell.wait("typed", |s| screen(s).contains("% ls"));
+    assert_eq!(lookups(), 4);
+}
+
+fn shell_home(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("kubbur-test-{}-{name}", std::process::id()))
+}
+
+#[test]
+fn ssh_sessions_survive_strict_remote_profiles() {
+    // Both options stay on in the interactive shell afterwards.
+    let shell = with_ssh("ssh-strict", "/bin/bash", "set -eu; PS1='far% '; greeting=hi");
+    shell.run("ssh pi", 1);
+    shell.run("echo $greeting; true", 2);
+    shell.run("echo ${PS0:-none}", 3);
+    shell.run("exit", 4);
+    assert_eq!(command(&shell, 1), ("echo $greeting; true".into(), Some(0), "hi".into()));
+    assert_eq!(command(&shell, 2).2, "$(__kubbur_run >/dev/tty)");
+}
+
+#[test]
+fn ssh_cleans_up_when_base64_does_not_work() {
+    let shell = with_ssh("ssh-nob64", "/bin/bash", "PS1='far% '");
+    let bin = shell_home("ssh-nob64").join("bin/base64");
+    std::fs::write(&bin, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    shell.session.write("ssh pi\recho plain $((40 + 2)); ls -A; echo done$((1 + 1))\r");
+    shell.wait("plain shell", |s| screen(s).contains("done2"));
+    let state = shell.session.state.lock();
+    let text = screen(&state);
+    assert!(text.contains("plain 42") && !text.contains("kubbur."), "{text}");
+}
+
+#[test]
+fn ssh_command_fits_in_dropbear() {
+    let command = remote_command();
+    assert!(command.len() < 8500, "{} bytes", command.len());
+    assert_eq!(command.matches('\'').count(), 2);
 }

@@ -54,6 +54,11 @@ impl Blocks {
     pub fn begin(&mut self, source: Source) -> u64 {
         match source {
             Source::Local => {
+                // A command still running when our own shell draws a prompt means the
+                // shell was replaced (`exec zsh`) and will never report its end.
+                if let Some(id) = self.last().filter(|b| b.is_running()).map(|b| b.id) {
+                    self.finish(id, None);
+                }
                 (self.parent, self.remote) = (None, None);
                 self.local_seen = true;
             },
@@ -249,5 +254,21 @@ pub fn neighbour<T>(term: &Term<T>, blocks: &Blocks, from: Option<u64>, back: bo
         (None, false) => None,
         (Some(id), true) => seen.iter().rev().find(|t| **t < id).or(seen.first()).copied(),
         (Some(id), false) => seen.iter().find(|t| **t > id).copied(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_local_prompt_ends_a_command_that_never_reported() {
+        let mut blocks = Blocks::default();
+        let id = blocks.begin(Source::Local);
+        blocks.start_command("exec zsh".into());
+        assert!(blocks.get(id).unwrap().is_running());
+        blocks.begin(Source::Local);
+        let block = blocks.get(id).unwrap();
+        assert!(!block.is_running() && block.exit.is_none() && block.duration.is_some());
     }
 }

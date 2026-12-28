@@ -411,17 +411,39 @@ const ZSH: &str = include_str!("../shell/kubbur.zsh");
 
 /// What the ssh wrapper runs on the other machine: a small script with the
 /// integration files as arguments, base64-encoded to get past any login shell.
+/// Some SSH servers (Dropbear) take at most 9000 bytes of command, so the files
+/// are sent without comments, blank lines and the parts only the local machine uses.
 fn remote_command() -> String {
     use base64::Engine;
-    let encode = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
-    // Joined to one line without comments; it must not contain single quotes.
-    let script: Vec<&str> = include_str!("../shell/remote.sh")
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .collect();
+    let encode = |text: &str| base64::engine::general_purpose::STANDARD.encode(minimal(text));
+    let script: Vec<&str> = lines(include_str!("../shell/remote.sh")).collect();
     let files = [ZSHENV, ZSH, include_str!("../shell/kubbur.bash")].map(encode).join(" ");
+    // Joined to one line; it must not contain single quotes.
     format!("exec sh -c '{}' kubbur {files}", script.join(" "))
+}
+
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// The file without comment-only and blank lines, and without what sits between
+/// `# [local]` and `# [end]`. None of the files has a here-document or a string
+/// spanning lines, which this would harm.
+fn minimal(text: &str) -> String {
+    let mut skipping = false;
+    let mut out = String::new();
+    for line in text.lines() {
+        match line.trim() {
+            "# [local]" => skipping = true,
+            "# [end]" => skipping = false,
+            l if skipping || l.is_empty() || l.starts_with('#') => {},
+            _ => {
+                out.push_str(line);
+                out.push('\n');
+            },
+        }
+    }
+    out
 }
 
 fn unpack_integration() -> std::io::Result<PathBuf> {

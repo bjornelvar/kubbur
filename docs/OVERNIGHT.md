@@ -63,10 +63,6 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
    the Mac, bytemuck's derive.
 5. **Metal renderer** on branch `metal`: replace wgpu on the Mac with objc2-metal
    directly. Linux keeps wgpu, so tests still run here.
-   Before that, fixes from the shell/ssh review: blocks lost after `exec zsh`; setup failing
-   under ksh_arrays or err_exit; `set -u` on the remote; temp folder left behind when
-   base64 is missing; long commands cut inside an escape; suggestion lookups on every key;
-   the ssh command is over Dropbear's 9000-byte limit.
 6. **Bug hunt and speed.** Reviewers read one area each and report only defects they
    can demonstrate. Profile the output path.
 7. **Ideas**, best first, judged against "What Kubbur is for".
@@ -80,8 +76,14 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
   of an ssh session itself is not announced. block2 became a direct dependency; it was
   already in the tree.
 - Restore tabs (`session.toml`, a launch config). Dropped a disk flush on every `cd`.
+- Shell/ssh review fixes: `exec zsh` and `omz reload` keep the blocks; setup works under
+  ksh_arrays, err_exit and a remote `set -u`; no temp folder left behind; long commands are
+  not cut inside an escape; suggestions no longer scan the history on every key; the ssh
+  command is 7.9 KB, under Dropbear's 9000. Tested that no shell option of yours changes.
 
 ## Tried and dropped
+
+- Wrapping `exec` in a function to keep blocks after `exec zsh`: would break `exec 3>&1`.
 
 ## Try on the Mac
 

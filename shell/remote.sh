@@ -6,6 +6,7 @@
 # No single quotes.
 S="${SHELL:-/bin/sh}";
 [ -e "$HOME/.hushlogin" ] || cat /run/motd.dynamic /etc/motd 2>/dev/null;
+d=;
 base64 -d </dev/null >/dev/null 2>&1 && f=-d || f=-D;
 case "$S" in
 */bash | */zsh)
@@ -24,4 +25,5 @@ exec "$S" -l;;
 esac;
 };;
 esac;
+[ -z "$d" ] || rm -rf "$d";
 exec "$S" -l
