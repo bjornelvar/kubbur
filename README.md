@@ -23,6 +23,7 @@ To try it without installing: `cargo run --release`.
 | Cmd+C | copy the selected text, or the selected block's output |
 | Cmd+Shift+C | copy the selected block's command |
 | → or End | accept the grey history suggestion |
+| Cmd+F | search; Enter or Cmd+G for the next match up, Shift for down, Esc closes |
 | Cmd+I | ask "how do I…" |
 | Cmd+P | open a launch config |
 | Cmd+K | clear |

@@ -70,7 +70,11 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 ## Done
 
 - 3177b80 blocks inside ssh (before the run)
+- Search, Cmd+F. Known limit: with scrollback full and output pouring in, highlights can
+  be a few lines off until the next rescan (at most 250 ms).
 
 ## Tried and dropped
 
 ## Try on the Mac
+
+- Cmd+F: á, þ and ö typed into the search bar.

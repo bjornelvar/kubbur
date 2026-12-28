@@ -20,7 +20,8 @@ use crate::blocks::{self, Block};
 use crate::config::{self, Config, Rgb, Theme};
 use crate::keys;
 use crate::render::{Face, Frame, Metrics, Renderer, Target};
-use crate::session::{Session, Size, State};
+use crate::search::Search;
+use crate::session::{Listener, Session, Size, State};
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
@@ -40,6 +41,7 @@ pub enum Action {
 enum Overlay {
     Ask { input: String, reply: Reply },
     Launch { query: String, names: Vec<String>, selected: usize },
+    Search(Search),
     Notice(String),
 }
 
@@ -329,6 +331,10 @@ impl Tab {
                     text.clear();
                     self.redraw();
                 },
+                Some(Overlay::Search(search)) => {
+                    search.query.clear();
+                    self.find_again();
+                },
                 _ => self.input(b"\x15".to_vec()),
             },
             Key::Character(c) => match c.to_lowercase().as_str() {
@@ -339,6 +345,8 @@ impl Tab {
                 "v" => return Some(Action::Paste),
                 "k" => self.clear(),
                 "i" => self.toggle_ask(config),
+                "f" => self.toggle_search(),
+                "g" => self.search_step(!shift),
                 "p" => self.toggle_launch(),
                 "+" | "=" => self.set_zoom(self.zoom + 1.0, config, gpu),
                 "-" => self.set_zoom(self.zoom - 1.0, config, gpu),
@@ -363,6 +371,7 @@ impl Tab {
         let clear_screen = {
             let mut state = self.session.state.lock();
             state.term.grid_mut().clear_history();
+            state.changes += 1;
             state.blocks.at_prompt() || state.blocks.last().is_none()
         };
         self.selected = None;
@@ -400,6 +409,10 @@ impl Tab {
                 query.extend(line());
                 self.redraw();
             },
+            Some(Overlay::Search(search)) => {
+                search.query.extend(line());
+                self.find_again();
+            },
             _ => {
                 let mode = *self.session.state.lock().term.mode();
                 self.input(keys::paste(text, mode));
@@ -410,7 +423,7 @@ impl Tab {
     pub fn ime_commit(&mut self, text: &str) {
         self.preedit.clear();
         match &self.overlay {
-            Some(Overlay::Ask { .. } | Overlay::Launch { .. }) => self.paste(text),
+            Some(Overlay::Ask { .. } | Overlay::Launch { .. } | Overlay::Search(_)) => self.paste(text),
             _ => self.input(text.as_bytes().to_vec()),
         }
     }
@@ -453,6 +466,44 @@ impl Tab {
             _ => Some(Overlay::Ask { input: String::new(), reply: Reply::None }),
         };
         self.redraw();
+    }
+
+    fn toggle_search(&mut self) {
+        self.overlay = match self.overlay {
+            Some(Overlay::Search(_)) => None,
+            _ => {
+                let block = self.selected.filter(|_| !self.session.state.lock().alt_screen());
+                Some(Overlay::Search(Search::new(block)))
+            },
+        };
+        self.redraw();
+    }
+
+    /// Rows at the bottom the search bar covers.
+    fn bar_rows(&self) -> i32 {
+        ((2.0 * self.metrics.cell_height + 2.0 * self.padding) / self.metrics.cell_height).ceil() as i32
+    }
+
+    /// The query changed: scan from scratch, starting at the newest match.
+    fn find_again(&mut self) {
+        let bar = self.bar_rows();
+        if let Some(Overlay::Search(search)) = &mut self.overlay {
+            let mut state = self.session.state.lock();
+            search.scan(&state.term, state.changes, false);
+            reveal(&mut state.term, search, bar);
+        }
+        self.redraw();
+    }
+
+    fn search_step(&mut self, older: bool) {
+        let bar = self.bar_rows();
+        if let Some(Overlay::Search(search)) = &mut self.overlay {
+            let mut state = self.session.state.lock();
+            search.step(&state.term, state.changes, older);
+            reveal(&mut state.term, search, bar);
+            drop(state);
+            self.redraw();
+        }
     }
 
     fn toggle_launch(&mut self) {
@@ -541,6 +592,21 @@ impl Tab {
                         *selected = 0;
                     },
                 }
+            },
+            Overlay::Search(search) => match key {
+                Some(NamedKey::Enter) => {
+                    let older = !self.mods.shift_key();
+                    self.search_step(older);
+                },
+                Some(NamedKey::Backspace) => {
+                    search.query.pop();
+                    self.find_again();
+                },
+                _ if !typed.is_empty() => {
+                    search.query.push_str(&typed);
+                    self.find_again();
+                },
+                _ => {},
             },
             Overlay::Notice(_) => {},
         }
@@ -751,10 +817,30 @@ impl Tab {
         frame.clear();
         let shared = self.session.state.clone();
         let state = shared.lock();
+        self.refresh_search(&state);
         self.draw_grid(gpu, theme, &mut frame, &state);
         drop(state);
         self.draw_overlay(gpu, theme, &mut frame);
         self.frame = frame;
+    }
+
+    /// Rescan after new output, but not more often than `RESCAN`.
+    fn refresh_search(&mut self, state: &State) {
+        let Some(Overlay::Search(search)) = &mut self.overlay else { return };
+        if !search.stale(state.changes) {
+            return;
+        }
+        let wait = search.wait();
+        if wait.is_zero() {
+            search.scan(&state.term, state.changes, true);
+        } else if !search.waiting {
+            search.waiting = true;
+            let window = self.window.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(wait);
+                window.request_redraw();
+            });
+        }
     }
 
     fn draw_grid(&mut self, gpu: &mut Renderer, theme: &Theme, frame: &mut Frame, state: &State) {
@@ -798,13 +884,26 @@ impl Tab {
             }
         }
 
+        // Search hits that are on screen, as (row, first column, last column, current).
+        let mut hits: Vec<(usize, usize, usize, bool)> = Vec::new();
+        if let Some(Overlay::Search(search)) = &self.overlay {
+            let (first, last) = (Line(-offset), Line(rows as i32 - 1 - offset));
+            for (hit, current) in search.visible(grid.history_size(), first, last) {
+                for l in hit.start.line.0.max(first.0)..=hit.end.line.0.min(last.0) {
+                    let from = if l == hit.start.line.0 { hit.start.column.0 } else { 0 };
+                    let to = if l == hit.end.line.0 { hit.end.column.0 } else { columns - 1 };
+                    hits.push(((l + offset) as usize, from, to, current));
+                }
+            }
+        }
+
         let content = term.renderable_content();
         let cursor = content.cursor;
         let cursor_row = (cursor.point.line.0 + offset) as usize;
         let cursor_shape = match cursor.shape {
             _ if cursor_row >= rows => CursorShape::Hidden,
             CursorShape::Hidden => CursorShape::Hidden,
-            _ if !self.focused || matches!(self.overlay, Some(Overlay::Ask { .. } | Overlay::Launch { .. })) => {
+            _ if !self.focused || matches!(self.overlay, Some(Overlay::Ask { .. } | Overlay::Launch { .. } | Overlay::Search(_))) => {
                 CursorShape::HollowBlock
             },
             shape => shape,
@@ -848,6 +947,11 @@ impl Tab {
             if let Some((from, c)) = run {
                 frame.rect(pad + from as f32 * cw, row_y(row), (columns - from) as f32 * cw, ch, c, 1.0);
             }
+        }
+
+        for (row, from, to, current) in hits {
+            let (color, alpha) = if current { (theme.ansi[3], 0.7) } else { (theme.accent, 0.3) };
+            frame.rect(pad + from as f32 * cw, row_y(row), (to + 1 - from) as f32 * cw, ch, color, alpha);
         }
 
         let cursor_x = pad + cursor.point.column.0 as f32 * cw;
@@ -993,6 +1097,17 @@ impl Tab {
                     }]);
                 }
             },
+            Overlay::Search(search) => {
+                caret = true;
+                let shown = tail(&format!("{}{}", search.query, self.preedit), columns.saturating_sub(6));
+                lines.push(vec![("Find ".into(), theme.accent), (shown, theme.foreground)]);
+                let label = search.label();
+                let colour = if search.is_empty() { theme.ansi[1] } else { theme.foreground };
+                let scope = if search.block.is_some() { "in selected block   " } else { "" };
+                let gap = if label.is_empty() { "" } else { "   " };
+                let hint = format!("{gap}{scope}enter older   shift+enter newer   esc close");
+                lines.push(vec![(label, colour), (hint, dim)]);
+            },
         }
 
         let m = self.metrics;
@@ -1014,6 +1129,17 @@ impl Tab {
                 frame.rect(x, y, m.stroke.max(2.0), m.cell_height, theme.cursor, 1.0);
             }
         }
+    }
+}
+
+/// Scroll so the current match is on screen, clear of the pinned header and the search bar.
+fn reveal(term: &mut alacritty_terminal::term::Term<Listener>, search: &Search, bar: i32) {
+    let Some(hit) = search.current(term.grid().history_size()) else { return };
+    let offset = term.grid().display_offset() as i32;
+    let (top, bottom) = (1, term.screen_lines() as i32 - 1 - bar);
+    if bottom >= top && !(top..=bottom).contains(&(hit.start.line.0 + offset)) {
+        let want = (top + bottom) / 2 - hit.start.line.0;
+        term.scroll_display(Scroll::Delta(want - offset));
     }
 }
 

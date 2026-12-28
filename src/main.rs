@@ -6,6 +6,7 @@ mod keys;
 mod mac;
 mod osc;
 mod render;
+mod search;
 mod session;
 mod tab;
 

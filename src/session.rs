@@ -79,6 +79,8 @@ pub struct State {
     pub term: Term<Listener>,
     pub blocks: Blocks,
     pub cwd: Option<PathBuf>,
+    /// Counts every change to the screen or scrollback, so search knows when to rescan.
+    pub changes: u64,
     parser: Processor,
     scanner: Scanner,
     /// Launch-config commands, typed one per prompt.
@@ -97,6 +99,7 @@ impl State {
             term: Term::new(config, &size, listener),
             blocks: Blocks::default(),
             cwd: None,
+            changes: 0,
             parser: Processor::new(),
             scanner: Scanner::default(),
             queued: queued.into(),
@@ -112,6 +115,7 @@ impl State {
     }
 
     pub fn advance(&mut self, bytes: &[u8]) {
+        self.changes += 1;
         let mut scanner = std::mem::take(&mut self.scanner);
         scanner.feed(bytes, |segment| match segment {
             Segment::Data(data) => self.parser.advance(&mut self.term, data),
@@ -236,7 +240,10 @@ impl Session {
     }
 
     pub fn resize(&mut self, size: Size, cell: (u16, u16)) {
-        self.state.lock().term.resize(size);
+        let mut state = self.state.lock();
+        state.changes += 1;
+        state.term.resize(size);
+        drop(state);
         if let Some(pty) = &mut self.pty {
             pty.on_resize(window_size(size, cell));
         }
@@ -270,8 +277,9 @@ fn read_loop(mut source: File, stopped: UnixStream, state: &FairMutex<State>, ch
             Wake::Timeout => {
                 // A program that begins a synchronized update and never ends it must not freeze the view.
                 let mut guard = state.lock();
-                let State { parser, term, .. } = &mut *guard;
+                let State { parser, term, changes, .. } = &mut *guard;
                 parser.stop_sync(term);
+                *changes += 1;
                 deadline = None;
             },
             Wake::Data => match source.read(&mut buf) {
