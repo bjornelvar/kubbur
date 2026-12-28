@@ -7,7 +7,7 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 
 use super::*;
-use crate::blocks::{block_at, copy_text, output_text, range};
+use crate::blocks::{block_at, copy_text, neighbour, output_text, range};
 
 const SIZE: Size = Size { columns: 60, rows: 12 };
 
@@ -113,6 +113,21 @@ fn copying_a_block_takes_the_command_and_its_output() {
     let copy = |id| copy_text(&state.term, state.blocks.get(id).unwrap()).unwrap();
     assert_eq!(copy(0), "printf '\\ue5fb src\\n'\nsrc");
     assert_eq!(copy(1), "true");
+}
+
+#[test]
+fn stepping_through_blocks_reaches_every_command_and_ends_at_the_prompt() {
+    let shell = Shell::start("step", "", "", &[]);
+    shell.wait_prompt(0);
+    // The second is taller than the screen, and Return alone makes a block without a command.
+    shell.run("echo one", 1);
+    shell.run("seq 1 40", 2);
+    shell.run("", 3);
+    shell.run("echo three", 4);
+    let state = shell.session.state.lock();
+    let step = |from, back| neighbour(&state.term, &state.blocks, from, back);
+    assert_eq!([step(None, true), step(Some(3), true), step(Some(1), true), step(Some(0), true)], [Some(3), Some(1), Some(0), Some(0)]);
+    assert_eq!([step(Some(0), false), step(Some(1), false), step(Some(3), false)], [Some(1), Some(3), None]);
 }
 
 #[test]

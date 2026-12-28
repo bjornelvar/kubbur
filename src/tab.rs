@@ -392,6 +392,10 @@ impl Tab {
             self.redraw();
             return None;
         }
+        if let Some(back) = block_key(&event.logical_key, self.mods).filter(|_| self.selected.is_some() && !alt_screen) {
+            self.select_neighbour(back);
+            return None;
+        }
 
         let (left, right) = self.alt_sides;
         let meta = keys::alt_is_meta(&config.option_as_alt, cfg!(target_os = "macos"), left, right);
@@ -1341,6 +1345,15 @@ fn scroll_key(key: &Key, mods: ModifiersState, alt_screen: bool) -> Option<Scrol
     }
 }
 
+/// Up and Down alone, which go to the block above (true) or below while one is selected.
+fn block_key(key: &Key, mods: ModifiersState) -> Option<bool> {
+    match key {
+        Key::Named(NamedKey::ArrowUp) if mods.is_empty() => Some(true),
+        Key::Named(NamedKey::ArrowDown) if mods.is_empty() => Some(false),
+        _ => None,
+    }
+}
+
 /// What Cmd+Enter types: the command as a paste, nothing if there is no prompt to put it on,
 /// or why it was not put there.
 fn prompt_input(command: Option<&str>, at_prompt: bool, alt: bool, mode: TermMode) -> Result<Option<Vec<u8>>, &'static str> {
@@ -1467,6 +1480,15 @@ fn indexed(theme: &Theme, index: usize) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plain_up_and_down_go_between_blocks() {
+        let (up, down) = (Key::Named(NamedKey::ArrowUp), Key::Named(NamedKey::ArrowDown));
+        assert_eq!(block_key(&up, ModifiersState::empty()), Some(true));
+        assert_eq!(block_key(&down, ModifiersState::empty()), Some(false));
+        assert_eq!(block_key(&up, ModifiersState::SHIFT), None);
+        assert_eq!(block_key(&Key::Named(NamedKey::ArrowLeft), ModifiersState::empty()), None);
+    }
 
     #[test]
     fn finds_urls() {
