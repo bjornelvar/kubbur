@@ -12,7 +12,7 @@ Needs Rust ([rustup.rs](https://rustup.rs)) and the Xcode command line tools
 
 To try it without installing: `cargo run --release`.
 
-Which build is running: **Kubbur > About Kubbur** says "Version 0.2.0 (26)", where 26 is the
+Which build is running: **Kubbur > About Kubbur** says "Version 0.3.0 (27)", where 27 is the
 build and goes up with every commit. `echo $TERM_PROGRAM_VERSION` in a tab adds the branch and commit.
 
 ## Keys
@@ -23,6 +23,7 @@ build and goes up with every commit. `echo $TERM_PROGRAM_VERSION` in a tab adds 
 | Cmd+Shift+W | close the window with all its tabs (asks once if commands are running) |
 | Cmd+, | open `~/.config/kubbur/config.toml` in your text editor (created from the defaults if missing) |
 | Cmd+M, Ctrl+Cmd+F | minimize, full screen (the Window menu also has Zoom and AppKit's tab items) |
+| Click in the line you are typing | move the cursor there (zsh, and bash over ssh) |
 | Option+Backspace / Option+Delete | delete the word before / after the cursor |
 | Cmd+Shift+T | reopen the last closed tab (folder and fixed title, not the commands; the last 10) |
 | Cmd+1…9, Ctrl+Tab, Cmd+Opt+←/→ | switch tab |

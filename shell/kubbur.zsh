@@ -91,6 +91,14 @@ _kubbur_before_exec() {
 }
 # [end]
 
+# Kubbur sends ESC [ 7991 ; N ~ after a click in the line: N characters on, or back.
+_kubbur_click() {
+  emulate -L zsh -o no_xtrace
+  local c n=0
+  while read -k 1 c && [[ $c == [-0-9] ]]; do n+=$c; done
+  (( CURSOR += n ))
+}
+
 # --- suggestions -----------------------------------------------------------
 
 _kubbur_clear_ghost() {
@@ -198,6 +206,9 @@ _kubbur_setup() {
   add-zsh-hook preexec _kubbur_preexec
   autoload -Uz add-zle-hook-widget
   add-zle-hook-widget line-init _kubbur_line_init
+  zle -N _kubbur_click
+  local map
+  for map in emacs viins vicmd; do bindkey -M $map '\e[7991;' _kubbur_click; done
 
   # Stay out of the way if zsh-autosuggestions is already installed.
   if (( _kubbur_suggest && ! $+functions[_zsh_autosuggest_start] )); then

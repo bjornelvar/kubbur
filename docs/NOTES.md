@@ -25,12 +25,10 @@ Measured on the Pi with software rendering, so only for comparison: window after
 
 - The Metal renderer on branch `metal` has never run. Merge it only after the list in
   docs/NOTES.md on that branch has been tried.
-- Clicking in the prompt line moves the cursor: about 70 lines and a zsh widget, since plain
-  arrow keys would accept a suggestion.
-- A light and a dark theme that follow the system.
 
-Known limit: with the scrollback full and output pouring in, search highlights can be a few
-lines off for up to 250 ms.
+Known limits: a click in a typed line that has tabs in it (from a paste) lands a few characters
+off, and lines above a `for>` or `quote>` prompt cannot be reached. With the scrollback full and
+output pouring in, search highlights can be a few lines off for up to 250 ms.
 
 ## Tried and dropped
 
@@ -42,8 +40,14 @@ lines off for up to 250 ms.
 - Not built, on purpose: splits, input editor, collapse/bookmark, command palette, global
   hotkey, ligatures, images, blur, key config, regex search (cost or no need).
 - Wrapping `exec` in a function to keep blocks after `exec zsh`: would break `exec 3>&1`.
+- A light and a dark theme that follow the system: one theme is enough for now.
 
 ## Try on the Mac
+
+- The font is JetBrains Mono without having it installed (it is inside the app); bold and italic
+  too: `printf '\e[1mbold \e[0;3mitalic \e[1;3mboth\e[0m\n'`. Under `cargo run` it is Menlo unless installed.
+- A click in the line you are typing moves the cursor; with a grey suggestion showing, a click
+  on it must not accept it. Dragging still selects.
 
 - Cmd+F: á, þ and ö typed into the search bar.
 - `sleep 11` in one tab, switch to another app: a notification should appear. macOS asks

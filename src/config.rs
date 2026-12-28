@@ -51,8 +51,8 @@ pub struct Font {
 
 impl Default for Font {
     fn default() -> Self {
-        let family = if cfg!(target_os = "macos") { "Menlo" } else { "DejaVu Sans Mono" };
-        Self { family: family.into(), size: 13.0 }
+        // Comes with the app, see scripts/bundle.sh. Without it the Mac gives us Menlo.
+        Self { family: "JetBrains Mono".into(), size: 13.0 }
     }
 }
 
@@ -429,10 +429,7 @@ mod tests {
     #[test]
     fn example_config_is_valid_and_matches_defaults() {
         let example = Config::parse(EXAMPLE).unwrap();
-        // The font family is the only platform-dependent default.
-        let default = Config { font: example.font.clone(), ..Config::default() };
-        assert_eq!(format!("{example:?}"), format!("{default:?}"));
-        assert_eq!(example.font.size, Font::default().size);
+        assert_eq!(format!("{example:?}"), format!("{:?}", Config::default()));
     }
 
     #[test]

@@ -122,6 +122,15 @@ impl Blocks {
         self.get(self.parent?)
     }
 
+    /// The shell whose prompt this is, if it runs our integration.
+    pub fn shell(&self) -> Option<&str> {
+        match (&self.remote, self.parent) {
+            (Some(name), _) => name.rsplit('/').next(),
+            (None, None) if self.local_seen => Some("zsh"),
+            _ => None,
+        }
+    }
+
     /// "Linux/bash" when inside a shell on another machine that told us so.
     pub fn remote(&self) -> Option<&str> {
         self.remote.as_deref()
@@ -186,6 +195,53 @@ pub fn typed_text<T>(term: &Term<T>, id: u64, part: u32) -> String {
         }
     }
     lines.join("\n").trim().to_string()
+}
+
+/// How many characters the cursor is away from a cell of the line being typed, which is tagged
+/// `tag`. Negative is back. None if there is nothing typed on that row.
+///
+/// Counted from the cursor, not from the start of the line: after a resize zsh draws the prompt
+/// again under the same tag. Too many is fine, the shell stops at either end of what is typed.
+pub fn typed_distance<T>(term: &Term<T>, tag: (u64, u32), mut to: Point) -> Option<i32> {
+    let columns = term.columns();
+    let tagged = |line: i32, c: usize| cell_part(&term.grid()[Line(line)][Column(c)]) == Some(tag);
+    // The columns a row's text is in, up to the first gap: a right-hand prompt comes after one.
+    let text = |line: i32| {
+        let start = (0..columns).find(|c| tagged(line, *c))?;
+        Some(start..(start..columns).find(|c| !tagged(line, *c)).unwrap_or(columns))
+    };
+    text(to.line.0)?;
+    if term.grid()[to].flags.contains(Flags::WIDE_CHAR_SPACER) {
+        to.column.0 = to.column.0.saturating_sub(1);
+    }
+    let from = term.grid().cursor.point;
+    let (first, last) = (from.min(to), from.max(to));
+    let mut count = 0;
+    for line in first.line.0..=last.line.0 {
+        let row = &term.grid()[Line(line)];
+        let mut cells = text(line).unwrap_or(0..0);
+        // A row that is not full ends in a line feed. Spaces before it are what zsh left when
+        // something was deleted.
+        let broken = line < last.line.0 && cells.end < columns;
+        if broken {
+            while !cells.is_empty() && row[Column(cells.end - 1)].c == ' ' {
+                cells.end -= 1;
+            }
+        }
+        if line == first.line.0 {
+            cells.start = cells.start.max(first.column.0);
+        }
+        if line == last.line.0 {
+            cells.end = cells.end.min(last.column.0);
+        }
+        count += broken as i32;
+        for cell in cells.map(|c| &row[Column(c)]) {
+            if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                count += 1 + cell.zerowidth().map_or(0, |marks| marks.len() as i32);
+            }
+        }
+    }
+    Some(if to < from { -count } else { count })
 }
 
 /// Block id of a prompt row, or None for output rows.

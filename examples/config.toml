@@ -9,7 +9,7 @@ option_as_alt = "none"    # none, left, right, both. "none" keeps Option for typ
 notify_after = 10         # seconds; a command this slow marks its tab when it ends out of sight, and the Mac notifies you if another app is in front. 0 = off
 
 [font]
-family = "Menlo"
+family = "JetBrains Mono" # comes with Kubbur; any installed font works, such as "Menlo"
 size = 13.0
 
 [window]

@@ -851,8 +851,15 @@ impl Tab {
         } else if !std::mem::take(&mut self.mouse.selecting) {
             return;
         } else if state.term.selection.as_ref().is_none_or(|s| s.is_empty()) {
-            // A plain click picks the block under it; clicking it again lets go.
+            // A plain click moves the cursor in the line being typed, or picks the block under it;
+            // clicking that again lets go.
             state.term.selection = None;
+            let free = matches!(self.overlay, None | Some(Overlay::Notice(_)));
+            if self.mouse.clicks == 1 && free && self.mods.is_empty()
+                && let Some(keys) = state.move_cursor(point)
+            {
+                self.session.write(keys);
+            }
             let clicked = blocks::block_at(&state.term, point.line)
                 .filter(|id| state.blocks.get(*id).is_some_and(|b| b.command.is_some()));
             self.selected = clicked.filter(|id| self.selected != Some(*id) && !state.alt_screen());

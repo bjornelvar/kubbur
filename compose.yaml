@@ -8,6 +8,7 @@ services:
     cpus: 2.5
     volumes:
       - .:/app
+      - ./assets/fonts:/usr/share/fonts/kubbur:ro
       # build output and crates stay in named volumes, not on the host
       - target:/target
       - cargo:/cargo
