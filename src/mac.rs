@@ -24,6 +24,33 @@ pub fn add_tab(parent: &Window, child: &Window) {
     }
 }
 
+/// Which of `windows` share a tab bar: indices into `windows`, groups in order of their first
+/// window, each group in tab order. A window without a tab bar is a group of one.
+pub fn groups(windows: &[&Window]) -> Vec<Vec<usize>> {
+    let ns: Vec<Option<Retained<NSWindow>>> = windows.iter().map(|w| ns_window(w)).collect();
+    let index_of = |other: &NSWindow| ns.iter().position(|w| w.as_deref().is_some_and(|w| std::ptr::eq(w, other)));
+    let mut done = vec![false; windows.len()];
+    let mut groups = Vec::new();
+    for first in 0..windows.len() {
+        if done[first] {
+            continue;
+        }
+        let mut group: Vec<usize> = ns[first]
+            .as_ref()
+            .and_then(|w| w.tabbedWindows())
+            .map(|tabbed| tabbed.iter().filter_map(|w| index_of(&w)).filter(|i| !done[*i]).collect())
+            .unwrap_or_default();
+        if !group.contains(&first) {
+            group.push(first);
+        }
+        for &i in &group {
+            done[i] = true;
+        }
+        groups.push(group);
+    }
+    groups
+}
+
 // Nothing else references the framework, and the classes below are looked up by name.
 #[link(name = "UserNotifications", kind = "framework")]
 unsafe extern "C" {}

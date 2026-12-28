@@ -32,6 +32,8 @@ pub enum Notice {
     Exited,
     /// A command that ran long enough to announce has ended.
     Finished(Note),
+    /// The shell moved to another folder.
+    Cwd,
     Term(Event),
 }
 
@@ -173,7 +175,12 @@ impl State {
                     (self.notify)(Notice::Finished(note));
                 }
             },
-            Mark::Cwd(path) => self.cwd = Some(path),
+            Mark::Cwd(path) => {
+                if self.cwd.as_ref() != Some(&path) {
+                    self.cwd = Some(path);
+                    (self.notify)(Notice::Cwd);
+                }
+            },
         }
     }
 

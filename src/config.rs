@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const EXAMPLE: &str = include_str!("../examples/config.toml");
 
@@ -12,6 +12,8 @@ pub const EXAMPLE: &str = include_str!("../examples/config.toml");
 pub struct Config {
     pub theme: String,
     pub scrollback: usize,
+    /// Reopen the windows and tabs that were open when Kubbur quit.
+    pub restore: bool,
     /// "none", "left", "right" or "both".
     pub option_as_alt: String,
     /// Seconds a command must have run for its end to be announced when its tab is not in front. 0 is off.
@@ -28,6 +30,7 @@ impl Default for Config {
         Self {
             theme: "kubbur".into(),
             scrollback: 10_000,
+            restore: true,
             option_as_alt: "none".into(),
             notify_after: 10,
             font: Font::default(),
@@ -272,25 +275,28 @@ pub fn data_dir() -> PathBuf {
 
 // --- launch configs --------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Launch {
     #[serde(rename = "window")]
     pub windows: Vec<LaunchWindow>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchWindow {
     #[serde(rename = "tab")]
     pub tabs: Vec<LaunchTab>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct LaunchTab {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub run: Vec<String>,
 }
 

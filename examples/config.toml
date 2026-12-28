@@ -4,6 +4,7 @@
 
 theme = "kubbur"          # kubbur, light, tokyo-night, gruvbox-dark
 scrollback = 10000
+restore = true            # reopen the windows and tabs (folders and fixed titles, not commands) that were open when you quit
 option_as_alt = "none"    # none, left, right, both. "none" keeps Option for typing @ { [ |
 notify_after = 10         # seconds; a command this slow marks its tab and notifies you when it ends out of sight. 0 = off
 

@@ -58,6 +58,13 @@ Launch configs go in `~/.config/kubbur/launch/NAME.toml`; see
 typed one at a time, each when the previous one is done. After `ssh HOST`, the rest
 run on that machine.
 
+Starting Kubbur with no DIR and no `--launch` reopens the windows and tabs that were
+open when it quit (also after a crash), each in its folder and with its
+fixed title. Commands are not rerun and scrollback is not kept. Closing the last tab
+yourself, with Cmd+W or `exit`, means there is nothing to restore next time. It is
+kept in `session.toml` next to Kubbur's other data; a second copy running at once
+neither restores nor saves. `restore = false` turns it off.
+
 ## How it works
 
 `alacritty_terminal` does the emulation, `crossfont` rasterises glyphs (CoreText
@@ -70,7 +77,7 @@ when something changes.
 - `src/blocks.rs`: tags prompt cells with a block id. The tag lives in the grid, so
   blocks stay correct through scrolling and resizing.
 - `src/session.rs`: PTY and its threads. `src/tab.rs`: one window's input and drawing.
-- `src/render.rs`: GPU and glyph atlas. `src/mac.rs`: native window tabs.
+- `src/restore.rs`: the saved tabs. `src/render.rs`: GPU and glyph atlas. `src/mac.rs`: native window tabs.
 
 Blocks and suggestions need zsh on the Mac.
 

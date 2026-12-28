@@ -7,6 +7,7 @@ mod mac;
 mod notify;
 mod osc;
 mod render;
+mod restore;
 mod search;
 mod session;
 mod tab;
@@ -24,6 +25,7 @@ use winit::window::{Window, WindowId};
 
 use config::{Config, Launch, Theme};
 use render::Renderer;
+use restore::Saver;
 use session::{Notice, Session, Spawn};
 use tab::{Action, Tab};
 
@@ -49,6 +51,11 @@ struct App {
     warning: Option<String>,
     start_dir: Option<PathBuf>,
     start_launch: Option<Launch>,
+    /// No DIR and no --launch: reopen what was open before.
+    plain_start: bool,
+    saver: Saver,
+    /// Windows in the order they were opened, so what is saved does not shuffle.
+    order: Vec<WindowId>,
     renderer: Option<Renderer>,
     tabs: HashMap<WindowId, Tab>,
     proxy: EventLoopProxy<UserEvent>,
@@ -125,6 +132,7 @@ impl App {
         let actual = window.request_inner_size(wanted).unwrap_or(wanted);
         let size = tab::grid_size(actual, &metrics, padding);
 
+        let dir_started = open.dir.clone().filter(|d| d.is_dir());
         let id = window.id();
         let proxy = self.proxy.clone();
         let session = Session::spawn(
@@ -156,11 +164,14 @@ impl App {
         if let Some(warning) = warning {
             tab.notice(warning);
         }
+        tab.start_dir = dir_started;
         self.tabs.insert(id, tab);
+        self.order.push(id);
         Ok(id)
     }
 
-    fn launch(&mut self, event_loop: &ActiveEventLoop, launch: Launch) {
+    /// `restored` is a saved session: a folder that is gone is no news then.
+    fn launch(&mut self, event_loop: &ActiveEventLoop, launch: Launch, restored: bool) {
         for window in launch.windows {
             let mut first = None;
             let mut last = None;
@@ -168,7 +179,7 @@ impl App {
                 let dir = tab.dir.as_deref().map(config::expand_home);
                 let missing = dir.clone().filter(|d| !d.is_dir());
                 last = self.open(event_loop, Open { beside: last, dir, run: tab.run, title: tab.title });
-                if let (Some(missing), Some(tab)) = (missing, last.and_then(|id| self.tabs.get_mut(&id))) {
+                if let (Some(missing), Some(tab)) = (missing.filter(|_| !restored), last.and_then(|id| self.tabs.get_mut(&id))) {
                     tab.notice(format!("{} does not exist, so this tab opened in your home folder.", missing.display()));
                 }
                 first = first.or(last);
@@ -185,6 +196,7 @@ impl App {
             Action::NewTab => {
                 let dir = tab.directory();
                 self.open(event_loop, Open { beside: Some(id), dir, ..Default::default() });
+                self.save_session();
             },
             Action::NewWindow => {
                 let dir = tab.directory();
@@ -194,6 +206,7 @@ impl App {
                     let step = (28.0 * tab.window.scale_factor()) as i32;
                     tab.window.set_outer_position(PhysicalPosition::new(p.x + step, p.y + step));
                 }
+                self.save_session();
             },
             Action::Close => {
                 if tab.may_close() {
@@ -201,7 +214,10 @@ impl App {
                 }
             },
             Action::Launch(name) => match config::load_launch(&name) {
-                Ok(launch) => self.launch(event_loop, launch),
+                Ok(launch) => {
+                    self.launch(event_loop, launch, false);
+                    self.save_session();
+                },
                 Err(e) => tab.notice(e),
             },
             Action::Ask(request, question) => {
@@ -252,9 +268,29 @@ impl App {
 
     fn close(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
         self.tabs.remove(&id);
+        self.order.retain(|w| *w != id);
+        // Closing the last one is how you say you are done: nothing is saved then.
+        self.save_session();
         if self.tabs.is_empty() {
             event_loop.exit();
         }
+    }
+
+    /// Writes the open windows and tabs if they differ from what the file has. Called when
+    /// something relevant changes, never for output. On Cmd+Q the Mac ends the process
+    /// without closing our tabs one by one, so nothing runs here and the file stays as it was.
+    fn save_session(&mut self) {
+        if !self.saver.active() {
+            return;
+        }
+        let tabs: Vec<&Tab> = self.order.iter().filter_map(|id| self.tabs.get(id)).collect();
+        let windows: Vec<&Window> = tabs.iter().map(|t| &*t.window).collect();
+        #[cfg(target_os = "macos")]
+        let groups = mac::groups(&windows);
+        #[cfg(not(target_os = "macos"))]
+        let groups: Vec<Vec<usize>> = (0..windows.len()).map(|i| vec![i]).collect();
+        let groups = groups.iter().map(|g| g.iter().map(|&i| tabs[i].saved()).collect()).collect();
+        self.saver.update(&restore::build(groups));
     }
 
     fn reload_config(&mut self, id: WindowId) {
@@ -288,17 +324,22 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         match self.start_launch.take() {
-            Some(launch) => self.launch(event_loop, launch),
-            None => {
-                let dir = self.start_dir.take();
-                self.open(event_loop, Open { dir, ..Default::default() });
+            Some(launch) => self.launch(event_loop, launch, false),
+            None => match self.plain_start.then(|| self.saver.load()).flatten() {
+                Some(launch) => self.launch(event_loop, launch, true),
+                None => {
+                    let dir = self.start_dir.take();
+                    self.open(event_loop, Open { dir, ..Default::default() });
+                },
             },
         }
+        self.save_session();
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Session(id, Notice::Exited) => self.close(event_loop, id),
+            UserEvent::Session(_, Notice::Cwd) => self.save_session(),
             UserEvent::Session(id, Notice::Changed) => {
                 if let Some(tab) = self.tabs.get_mut(&id) {
                     tab.session_changed();
@@ -354,6 +395,8 @@ impl ApplicationHandler<UserEvent> for App {
                 tab.set_focused(focused);
                 if focused {
                     self.reload_config(id);
+                    // Tabs dragged to another window or reordered show up as focus changes.
+                    self.save_session();
                 }
             },
             WindowEvent::DroppedFile(path) => {
@@ -382,6 +425,7 @@ fn main() {
     };
     let mut args = std::env::args().skip(1);
     let mut start_launch = None;
+    let mut plain_start = true;
     // Finder starts apps in "/", which nobody means.
     let mut start_dir = std::env::current_dir().ok().filter(|d| d.parent().is_some());
     while let Some(arg) = args.next() {
@@ -390,18 +434,25 @@ fn main() {
             "-V" | "--version" => return println!("kubbur {}", env!("CARGO_PKG_VERSION")),
             "--print-config" => return print!("{}", config::EXAMPLE),
             "--launch" => match args.next().ok_or("--launch needs a name".into()).and_then(|n| config::load_launch(&n)) {
-                Ok(launch) => start_launch = Some(launch),
+                Ok(launch) => {
+                    start_launch = Some(launch);
+                    plain_start = false;
+                },
                 Err(e) => fail(e),
             },
             flag if flag.starts_with('-') => fail(format!("unknown option {flag}\n\n{HELP}")),
             dir => match std::fs::canonicalize(dir) {
-                Ok(dir) if dir.is_dir() => start_dir = Some(dir),
+                Ok(dir) if dir.is_dir() => {
+                    start_dir = Some(dir);
+                    plain_start = false;
+                },
                 _ => fail(format!("{dir} is not a folder")),
             },
         }
     }
 
     let (config, warning) = Config::load();
+    let config_restore = config.restore;
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap_or_else(|e| fail(e.to_string()));
     let mut app = App {
         theme: config.theme().expect("checked when loading"),
@@ -410,6 +461,9 @@ fn main() {
         warning,
         start_dir,
         start_launch,
+        plain_start,
+        saver: Saver::new(config_restore),
+        order: Vec::new(),
         renderer: None,
         tabs: HashMap::new(),
         proxy: event_loop.create_proxy(),

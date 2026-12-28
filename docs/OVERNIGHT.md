@@ -63,6 +63,10 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
    the Mac, bytemuck's derive.
 5. **Metal renderer** on branch `metal`: replace wgpu on the Mac with objc2-metal
    directly. Linux keeps wgpu, so tests still run here.
+   Before that, fixes from the shell/ssh review: blocks lost after `exec zsh`; setup failing
+   under ksh_arrays or err_exit; `set -u` on the remote; temp folder left behind when
+   base64 is missing; long commands cut inside an escape; suggestion lookups on every key;
+   the ssh command is over Dropbear's 9000-byte limit.
 6. **Bug hunt and speed.** Reviewers read one area each and report only defects they
    can demonstrate. Profile the output path.
 7. **Ideas**, best first, judged against "What Kubbur is for".
@@ -75,6 +79,7 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 - Long-command notification: `*`/`!` in the tab title plus a macOS notification. The end
   of an ssh session itself is not announced. block2 became a direct dependency; it was
   already in the tree.
+- Restore tabs (`session.toml`, a launch config). Dropped a disk flush on every `cd`.
 
 ## Tried and dropped
 
@@ -84,3 +89,5 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 - `sleep 11` in one tab, switch to another app: a notification should appear. macOS asks
   for permission the first time. An ad-hoc signed app might be refused; the title mark
   works either way.
+- Quit with Cmd+Q and start again: same windows, tabs in the same order, same folders.
+  Also after dragging a tab to another window.

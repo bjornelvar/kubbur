@@ -75,6 +75,8 @@ pub struct Tab {
     zoom: f32,
     frame: Frame,
     fixed_title: Option<String>,
+    /// Where the shell was started, until it reports a folder of its own.
+    pub start_dir: Option<std::path::PathBuf>,
     program_title: Option<String>,
     shown_title: String,
     /// "*" or "!" in front of the title while a slow command's end has gone unseen.
@@ -112,6 +114,7 @@ impl Tab {
             zoom: 0.0,
             frame: Frame::default(),
             fixed_title: title,
+            start_dir: None,
             program_title: None,
             shown_title: String::new(),
             unseen: None,
@@ -284,6 +287,16 @@ impl Tab {
                 false
             },
             _ => true,
+        }
+    }
+
+    /// What a restored tab needs: its fixed title and folder.
+    pub fn saved(&self) -> crate::config::LaunchTab {
+        let dir = self.directory().or_else(|| self.start_dir.clone());
+        crate::config::LaunchTab {
+            title: self.fixed_title.clone(),
+            dir: dir.map(|d| d.to_string_lossy().into_owned()),
+            run: Vec::new(),
         }
     }
 
