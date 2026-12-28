@@ -15,8 +15,8 @@ macOS blocks a copy that came through one.
 
 ### Updating
 
-Type `/update` in a tab. It installs the newest version if yours is older; quit Kubbur and open it
-again to get it. Nothing updates by itself.
+Type `/update` in a tab. It installs the newest version if yours is older, then asks whether to restart
+Kubbur. Your tabs come back, but what was running in them ends. Nothing updates by itself.
 
 Each time Kubbur starts it asks GitHub for the newest version number in the background, after the windows
 are open. If there is a newer one, the next start says so in one grey line.

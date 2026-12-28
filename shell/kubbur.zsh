@@ -156,7 +156,7 @@ _kubbur_accept() {
 
 # GitHub sends releases/latest on to the newest one, whose address ends in its version.
 /update() {
-  emulate -L zsh
+  emulate -L zsh -o pipe_fail
   autoload -Uz is-at-least
   local have="${TERM_PROGRAM_VERSION%% *}" new
   if ! new="$(command curl -fsSLI -m 20 -o /dev/null -w '%{url_effective}' https://github.com/bjornelvar/kubbur/releases/latest)"; then
@@ -169,7 +169,27 @@ _kubbur_accept() {
     return
   fi
   print -r -- "Kubbur $have → $new"
-  command curl -fsSL https://raw.githubusercontent.com/bjornelvar/kubbur/main/scripts/install.sh | command bash
+  command curl -fsSL https://raw.githubusercontent.com/bjornelvar/kubbur/main/scripts/install.sh | command bash || return
+  _kubbur_restart
+}
+
+# Offers to end the Kubbur this runs in and open it again. It saves its tabs as they change.
+_kubbur_restart() {
+  emulate -L zsh
+  local pid=$$ app
+  until app="$(command ps -o comm= -p $pid)"; [[ $app == */Kubbur.app/Contents/MacOS/kubbur ]]; do
+    pid="${$(command ps -o ppid= -p $pid)// /}"
+    (( pid > 1 )) || return 0
+  done
+  read -q "?Restart Kubbur now? Tabs come back, what runs in them ends. [y/N]" || { print; return 0; }
+  print
+  # Outlives this tab.
+  {
+    trap '' HUP
+    while kill -0 $pid; do sleep 0.1; done
+    command open "${app%/Contents/*}"
+  } </dev/null &>/dev/null &!
+  kill $pid
 }
 
 # --- ssh -------------------------------------------------------------------

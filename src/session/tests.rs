@@ -682,13 +682,23 @@ fn the_login_shell_starts_quietly_below_the_greeting() {
 
 #[test]
 fn update_installs_only_what_is_newer() {
-    // A curl that knows the newest release from a file, and has an installer that only says so.
+    // A curl that knows the newest release from a file, and has an installer that only says so. A ps
+    // that knows no Kubbur, as the tests may run in one, until ~/pid names what to take for it.
     let rc = r#"mkdir -p ~/bin; path=(~/bin $path)
 print -r -- '#!/bin/sh
 case "$*" in
   *releases/latest*) [ -s ~/newest ] && printf %s "https://github.com/x/releases/tag/v$(cat ~/newest)" ;;
   *) echo "echo installing" ;;
-esac' > ~/bin/curl; chmod +x ~/bin/curl"#;
+esac' > ~/bin/curl
+print -r -- '#!/bin/sh
+[ -s ~/pid ] || { echo 1; exit; }
+case "$*" in
+  *ppid=*) cat ~/pid ;;
+  *) [ "$4" = "$(cat ~/pid)" ] && echo "/My Apps/Kubbur.app/Contents/MacOS/kubbur" || echo zsh ;;
+esac' > ~/bin/ps
+print -r -- '#!/bin/sh
+echo "$*" > ~/opened' > ~/bin/open
+chmod +x ~/bin/*; rm -f ~/pid ~/opened"#;
     let shell = Shell::start("update", rc, "", &[]);
     shell.wait_prompt(0);
     let have = env!("CARGO_PKG_VERSION");
@@ -703,6 +713,23 @@ esac' > ~/bin/curl; chmod +x ~/bin/curl"#;
     assert_eq!(update(4, "100.0.0"), format!("Kubbur {have} → 100.0.0\ninstalling"));
     assert_eq!(update(6, ""), "Kubbur: could not reach GitHub. Nothing was changed.");
     assert_eq!(command(&shell, 7).1, Some(1));
+
+    // It offers to restart Kubbur, here a sleep, and opens it once it is gone.
+    shell.run("print -rn 100.0.0 > ~/newest; sleep 60 &!; print $! > ~/pid", 9);
+    let ask = |answer: &str| {
+        shell.session.write("/update\r");
+        shell.wait("the question", |s| screen(s).trim_end().ends_with("[y/N]"));
+        shell.session.write(answer);
+    };
+    ask("n");
+    shell.wait_prompt(10);
+    shell.run("kill -0 $(<~/pid) && print still there", 11);
+    assert_eq!(output_text(&shell.session.state.lock().term, 10).unwrap(), "still there");
+    shell.run("clear", 12);
+    ask("y");
+    shell.wait_prompt(13);
+    shell.run("until [[ -s ~/opened ]]; do sleep 0.05; done; print -r -- \"$(<~/opened)\"; kill -0 $(<~/pid) 2>/dev/null || print gone", 14);
+    assert_eq!(output_text(&shell.session.state.lock().term, 13).unwrap(), "/My Apps/Kubbur.app\ngone");
 }
 
 #[test]
