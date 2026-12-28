@@ -7,14 +7,21 @@ network code.
 
 ## Install (on the Mac)
 
+    curl -fsSL https://raw.githubusercontent.com/bjornelvar/kubbur/main/scripts/install.sh | bash
+
+Needs macOS 12 or later, Apple or Intel. Run it again to update. Without admin rights the app goes to
+`~/Applications`. Use this rather than downloading in a browser: the app is not signed by Apple, so
+macOS blocks a copy that came through one.
+
+### Or build it
+
 Needs macOS 12 or later, Rust 1.88 or later ([rustup.rs](https://rustup.rs); `rustup update` if
 yours is older) and the Xcode command line tools (`xcode-select --install`). In the folder with
 this file:
 
     ./scripts/bundle.sh --install     # builds and copies Kubbur.app to /Applications
 
-It says what is missing if something is. Without admin rights the app goes to `~/Applications`.
-Build it on the Mac it is for: it is not signed by Apple, so macOS blocks a copy sent from another one.
+It says what is missing if something is.
 
 To try it without installing: `cargo run --release`.
 

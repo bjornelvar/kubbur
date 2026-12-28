@@ -1,5 +1,6 @@
 #!/bin/bash
 # Build Kubbur.app and, with --install, copy it to /Applications. Run on the Mac.
+# With --release: for both kinds of Mac, packed as dist/Kubbur.tar.gz for GitHub.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail() { echo "bundle.sh: $*" >&2; exit 1; }
@@ -21,12 +22,22 @@ else
   export KUBBUR_VERSION="$version"
 fi
 # --locked: exactly the crates this was tested with.
-cargo build --release --locked
+target=${CARGO_TARGET_DIR:-target}
+if [[ "${1:-}" == --release ]]; then
+  # Without the paths of the Mac it was built on.
+  RUSTFLAGS="--remap-path-prefix=$HOME=~" cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+else
+  cargo build --release --locked
+fi
 app=dist/Kubbur.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "${CARGO_TARGET_DIR:-target}/release/kubbur" "$app/Contents/MacOS/"
-cp -R assets/fonts assets/Kubbur.icns "$app/Contents/Resources/"
+if [[ "${1:-}" == --release ]]; then
+  lipo -create -output "$app/Contents/MacOS/kubbur" "$target"/{aarch64,x86_64}-apple-darwin/release/kubbur
+else
+  cp "$target/release/kubbur" "$app/Contents/MacOS/"
+fi
+cp -R assets/fonts assets/Kubbur.icns LICENSE "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -49,7 +60,10 @@ PLIST
 # and so using what macOS lets it do.
 codesign --force --options runtime --sign - "$app"
 echo "Built $app, $KUBBUR_VERSION"
-if [[ "${1:-}" == --install ]]; then
+if [[ "${1:-}" == --release ]]; then
+  COPYFILE_DISABLE=1 tar -czf dist/Kubbur.tar.gz -C dist Kubbur.app
+  echo "Packed dist/Kubbur.tar.gz"
+elif [[ "${1:-}" == --install ]]; then
   # Without admin rights there is still your own Applications folder.
   to=/Applications
   [[ -w $to ]] || to=$HOME/Applications
