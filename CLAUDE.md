@@ -54,3 +54,13 @@ Do these first:
 - Shell integration runs in the user's own shell: never change their options, and keep the ssh
   command under 8500 bytes (tested).
 - Style: as the files around it. Short, plain comments that say why.
+
+## Graphify (local only)
+
+`graphify-out/` holds a graph of the code, ignored through `.git/info/exclude`. Use it to find where
+to read before opening whole files: `graphify outline FILE`, `graphify def NAME`,
+`graphify callers NAME`, `graphify query "..."`. It misses some method calls, so check callers with
+grep before changing a function. After changing code, run `graphify update` with the repo's path.
+
+Everything stays on this machine: never use `/graphify`, `extract`, `label`, `add`, `clone`, `prs` or
+its Claude plugin, which go online, and do not install its hooks. `graph.html` loads a script from the web.
