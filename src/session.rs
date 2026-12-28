@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{self, Term, TermMode};
@@ -291,6 +291,29 @@ impl State {
 
     fn sync_deadline(&self) -> Option<Instant> {
         self.parser.sync_timeout().sync_timeout()
+    }
+
+    /// What moves the shell's cursor to a cell that was clicked, if that is in the line being typed.
+    pub fn move_cursor(&self, to: Point) -> Option<Vec<u8>> {
+        if self.alt_screen() || !self.blocks.at_prompt() || self.input.1 == 0 {
+            return None;
+        }
+        let shell = self.blocks.shell()?;
+        let distance = blocks::typed_distance(&self.term, self.input, to).filter(|n| *n != 0)?;
+        match shell {
+            // Not arrow keys: at the end of the line Right takes the suggestion.
+            "zsh" => Some(format!("\x1b[7991;{distance}~").into_bytes()),
+            "bash" => {
+                let key: &[u8] = match (distance > 0, self.term.mode().contains(TermMode::APP_CURSOR)) {
+                    (true, true) => b"\x1bOC",
+                    (true, false) => b"\x1b[C",
+                    (false, true) => b"\x1bOD",
+                    (false, false) => b"\x1b[D",
+                };
+                Some(key.repeat(distance.unsigned_abs() as usize))
+            },
+            _ => None,
+        }
     }
 
     pub fn alt_screen(&self) -> bool {

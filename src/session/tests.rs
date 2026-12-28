@@ -729,3 +729,121 @@ fn copying_the_oldest_line_cannot_look_before_it() {
     state.tidy_all();
     assert_eq!(state.term.selection_to_string().unwrap().trim_end(), "abc");
 }
+
+/// Where some text was last drawn: its first cell, plus `offset` columns. zsh leaves part of the
+/// old drawing above the new one when the window gets narrower.
+fn find(state: &State, text: &str, offset: usize) -> Point {
+    let term = &state.term;
+    for line in (term.topmost_line().0..=term.bottommost_line().0).rev() {
+        let row: String = (0..term.columns()).map(|c| term.grid()[Line(line)][Column(c)].c).collect();
+        if let Some(at) = row.find(text) {
+            return Point::new(Line(line), Column(row[..at].chars().count() + offset));
+        }
+    }
+    panic!("no {text:?} on the screen:\n{}", screen(state));
+}
+
+impl Shell {
+    fn click(&self, text: &str, offset: usize) {
+        let keys = {
+            let state = self.session.state.lock();
+            state.move_cursor(find(&state, text, offset))
+        };
+        self.session.write(keys.unwrap_or_else(|| panic!("a click on {text:?} does nothing")));
+    }
+
+    /// Types something and waits until this is what the screen shows.
+    fn type_and_see(&self, text: &str, seen: &str) {
+        self.session.write(text);
+        self.wait(seen, |s| screen(s).contains(seen));
+    }
+}
+
+#[test]
+fn a_click_moves_the_cursor_in_what_is_typed() {
+    let shell = Shell::start("click", "export LC_ALL=C.UTF-8", "", &[]);
+    shell.wait_prompt(0);
+    // Wide and accented characters are one character each, however many cells they take.
+    shell.type_and_see("echo það 日本 one two", "one two");
+    shell.click("one", 0);
+    shell.type_and_see("A", "日本 Aone two");
+    shell.click("það", 1);
+    shell.type_and_see("B", "þBað");
+    shell.click("two", 1);
+    shell.type_and_see("C", "tCwo");
+    // Right of the text is its end, on the prompt is its start.
+    shell.click("tCwo", 20);
+    shell.type_and_see("D", "tCwoD");
+    shell.run("", 1);
+    assert_eq!(command(&shell, 0).0, "echo þBað 日本 Aone tCwoD");
+    // The line that ran is no longer being typed, and an empty one has nowhere to go.
+    let state = shell.session.state.lock();
+    assert_eq!(state.move_cursor(find(&state, "echo", 2)), None);
+}
+
+#[test]
+fn a_click_past_the_end_does_not_take_the_suggestion() {
+    let shell = Shell::start("click-ghost", "", "echo rsync -av host:b\n", &[]);
+    shell.wait_prompt(0);
+    shell.type_and_see("echo rs", "% echo rsync -av host:b");
+    shell.click("host:b", 2);
+    shell.type_and_see("X", "% echo rsX");
+    shell.run("", 1);
+    assert_eq!(command(&shell, 0).0, "echo rsX");
+}
+
+#[test]
+fn a_click_works_across_wrapped_and_broken_lines() {
+    let mut shell = Shell::start("click-lines", "RPROMPT=right", "", &[]);
+    shell.wait("prompt 0", |s| s.blocks.at_prompt() && screen(s).contains("right"));
+    let long = format!("echo {}middle{}end", "a".repeat(50), "b".repeat(70));
+    shell.type_and_see(&long, "end");
+    shell.click("bbbend", 3);
+    shell.type_and_see("1", "b1end");
+    shell.click("echo", 0);
+    shell.type_and_see("2", "2echo");
+    // Drawn again at another width, prompt and all.
+    shell.session.resize(Size { columns: 41, rows: 12 }, (8, 16));
+    std::thread::sleep(Duration::from_millis(300));
+    shell.click("2echo", 2);
+    shell.type_and_see("3", "2e3cho");
+    shell.click("b1end", 1);
+    shell.type_and_see("4", "b41end");
+    shell.session.write("\x15");
+    std::thread::sleep(Duration::from_millis(100));
+
+    let mode = *shell.session.state.lock().term.mode();
+    shell.session.write(crate::keys::paste("echo first\necho second\necho third", mode));
+    shell.wait("the paste", |s| screen(s).contains("echo third"));
+    shell.click("first", 0);
+    shell.type_and_see("5", "5first");
+    shell.click("third", 0);
+    shell.type_and_see("6", "6third");
+    shell.click("second", 25);
+    shell.type_and_see("7", "second7");
+    shell.session.write("\r");
+    shell.wait("the command", |s| s.blocks.get(0).is_some_and(|b| b.command.is_some()));
+    assert_eq!(command(&shell, 0).0, "echo 5first\necho second7\necho 6third");
+}
+
+#[test]
+fn a_click_works_in_vi_mode_and_inside_ssh() {
+    let shell = Shell::start("click-vi", "bindkey -v", "", &[]);
+    shell.wait_prompt(0);
+    shell.type_and_see("echo one two", "one two");
+    shell.click("one", 0);
+    shell.type_and_see("A", "Aone two");
+
+    for remote in ["/bin/bash", zsh_path()] {
+        let name = format!("click-ssh-{}", remote.rsplit('/').next().unwrap());
+        let shell = with_ssh(&name, remote, "PS1='far%% '");
+        shell.run("ssh pi", 1);
+        shell.type_and_see("echo one two", "one two");
+        shell.click("one", 0);
+        shell.type_and_see("A", "Aone two");
+        shell.click("two", 1);
+        shell.type_and_see("B", "Aone tBwo");
+        shell.run("", 2);
+        assert_eq!(command(&shell, 1).0, "echo Aone tBwo", "{remote}");
+    }
+}

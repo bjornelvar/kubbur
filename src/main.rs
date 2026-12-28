@@ -541,7 +541,7 @@ impl log::Log for StderrLog {
     fn flush(&self) {}
 }
 
-/// Such as "0.2.0 build 26 (overnight 02e7277)". Set by scripts/bundle.sh; other builds are "dev".
+/// Such as "0.3.0 build 27 (overnight 02e7277)". Set by scripts/bundle.sh; other builds are "dev".
 pub const VERSION: &str = match option_env!("KUBBUR_VERSION") {
     Some(version) => version,
     None => concat!(env!("CARGO_PKG_VERSION"), " dev"),

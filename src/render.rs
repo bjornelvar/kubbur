@@ -133,6 +133,15 @@ impl Renderer {
         }
         let family = self.font.family.clone();
         let mut load = |bold, italic| {
+            // By name first: with every weight of a family installed, CoreText may list Thin
+            // before Regular, and that is not bold either.
+            #[cfg(target_os = "macos")]
+            {
+                let name = ["Regular", "Bold", "Italic", "Bold Italic"][bold as usize + 2 * italic as usize];
+                if let Ok(key) = self.rasterizer.load_font(&FontDesc::new(family.clone(), Style::Specific(name.into())), size) {
+                    return Ok(key);
+                }
+            }
             let style = Style::Description {
                 slant: if italic { Slant::Italic } else { Slant::Normal },
                 weight: if bold { Weight::Bold } else { Weight::Normal },
