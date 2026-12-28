@@ -114,6 +114,8 @@ pub struct Tab {
     occluded: bool,
     close_armed: usize,
     pub opened: Instant,
+    /// The shell ended as soon as it started. The tab stays, to show what it said.
+    pub failed: bool,
 }
 
 /// The least a shell is ever told. zsh 5.9 aborts when it gets a terminal of 2 by 2, which
@@ -166,6 +168,7 @@ impl Tab {
             occluded: false,
             close_armed: 0,
             opened: Instant::now(),
+            failed: false,
         }
     }
 
@@ -304,6 +307,18 @@ impl Tab {
             _ => {},
         }
         None
+    }
+
+    /// The shell has ended. True if the tab should close; not if it had only just opened (a mistake
+    /// in .zshrc, say), when that would look like Kubbur crashing.
+    pub fn exited(&mut self) -> bool {
+        self.failed = self.opened.elapsed() < Duration::from_secs(2);
+        if self.failed {
+            let why = "\r\nThe shell ended as soon as it started. Cmd+W closes this tab, Cmd+, opens the config.\x1b[?25l";
+            self.session.state.lock().advance(why.as_bytes());
+            self.redraw();
+        }
+        !self.failed
     }
 
     pub fn answered(&mut self, id: u64, result: Result<String, String>) {

@@ -371,14 +371,23 @@ pub struct Session {
 impl Session {
     pub fn spawn(config: &Config, spawn: Spawn, notify: impl Fn(Notice) + Send + Sync + 'static) -> std::io::Result<Self> {
         let notify: Arc<NotifyFn> = Arc::new(notify);
-        let options = tty::Options {
+        let mut options = tty::Options {
             shell: (!config.shell.program.is_empty())
                 .then(|| tty::Shell::new(config.shell.program.clone(), config.shell.args.clone())),
             working_directory: spawn.dir.filter(|d| d.is_dir()).or_else(|| Some(config::home())),
             drain_on_exit: true,
             env: environment(config),
         };
-        let pty = tty::new(&options, window_size(spawn.size, spawn.cell), 0)?;
+        let mut trouble = None;
+        let pty = match tty::new(&options, window_size(spawn.size, spawn.cell), 0) {
+            // Without a shell there is no window, and so no way to see why or to fix the config.
+            Err(e) if options.shell.is_some() => {
+                trouble = Some(format!("{e}.\r\nThis is your login shell instead. See shell.program in config.toml (Cmd+,).\r\n"));
+                options.shell = None;
+                tty::new(&options, window_size(spawn.size, spawn.cell), 0)?
+            },
+            pty => pty?,
+        };
         set_blocking(pty.file())?;
 
         let (writer, outgoing) = channel::<Out>();
@@ -402,6 +411,9 @@ impl Session {
 
         let mut state = State::new(spawn.size, config.scrollback, listener.clone(), spawn.run);
         state.notify_after = notify::threshold(config);
+        if let Some(trouble) = trouble {
+            state.advance(trouble.as_bytes());
+        }
         let state = Arc::new(FairMutex::new(state));
         let changed = Arc::new(AtomicBool::new(false));
         let source = pty.file().try_clone()?;

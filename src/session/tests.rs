@@ -650,6 +650,16 @@ fn queries_that_are_never_read_cannot_fill_memory() {
 }
 
 #[test]
+fn a_shell_that_does_not_exist_is_replaced_and_named() {
+    let mut config = Config::default();
+    config.shell.integration = false;
+    config.shell.program = "/nope/fish".into();
+    let spawn = Spawn { size: SIZE, cell: (8, 16), dir: None, run: Vec::new() };
+    let session = Session::spawn(&config, spawn, |_| {}).unwrap();
+    assert!(screen(&session.state.lock()).contains("/nope/fish"));
+}
+
+#[test]
 fn a_password_prompt_is_noticed() {
     let shell = Shell::start("password", "", "", &[]);
     shell.wait_prompt(0);

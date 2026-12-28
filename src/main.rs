@@ -16,7 +16,7 @@ mod tab;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -324,14 +324,11 @@ impl App {
         vec![id]
     }
 
+    /// Cmd+W, the close button and `exit` come here; shells ending because the app quits do not count.
     fn close(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
-        self.remove(event_loop, id, false);
-    }
-
-    /// `failed`: the shell ended as soon as it started.
-    fn remove(&mut self, event_loop: &ActiveEventLoop, id: WindowId, failed: bool) {
-        // Cmd+W, the close button and `exit` come here; shells ending because the app quits do not count.
-        if let Some(tab) = self.tabs.remove(&id).filter(|_| !self.quitting) {
+        let tab = self.tabs.remove(&id);
+        let failed = tab.as_ref().is_some_and(|tab| tab.failed);
+        if let Some(tab) = tab.filter(|_| !self.quitting) {
             self.closed.push(tab.saved());
         }
         self.order.retain(|w| *w != id);
@@ -425,8 +422,9 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Session(id, Notice::Exited) => {
-                let failed = self.tabs.get(&id).is_some_and(|tab| tab.opened.elapsed() < Duration::from_secs(2));
-                self.remove(event_loop, id, failed);
+                if self.tabs.get_mut(&id).is_some_and(Tab::exited) {
+                    self.close(event_loop, id);
+                }
             },
             UserEvent::Session(_, Notice::Cwd(_)) => self.save_session(),
             UserEvent::Session(id, Notice::Changed) => {
