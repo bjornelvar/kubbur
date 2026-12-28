@@ -61,9 +61,7 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 4. Fewer dependencies: done, see below. What is left is wgpu, item 5.
 5. **Metal renderer** on branch `metal`: replace wgpu on the Mac with objc2-metal
    directly. Linux keeps wgpu, so tests still run here.
-6. **Speed.** (The defects from the output path review are fixed.)
-   Speed, profile first (perf): state lock held while building quads; frames drawn faster
-   than anyone can see during a flood; block_at scanning all scrollback per frame.
+6. Speed: profiled, see below.
 7. **Features**, chosen from a review of what a daily user would miss, one commit each:
    a. Cmd+Enter with a block selected puts its command on the prompt (keys::paste, never
       runs it), then deselects. Not plain Enter: a click also selects a block. Nothing when
@@ -100,11 +98,17 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
   in order with text; programs cannot forge block tags; Esc stops a running question; its
   output is capped and colour codes removed; the glyph atlas grows only when one screen does
   not fit; replies and commands kept are bounded; missing combining marks draw no box.
+- Profiled output. Of 2.45 s for 14 MB, parsing is 0.4 s and the kernel and `cat` 0.9 s; the rest
+  is software rendering, which a Mac does not have. The window size was asked for under the
+  state lock (most of the lock time); no longer.
 
 ## Tried and dropped
 
 - Dropping alacritty_terminal's serde feature, bytemuck's derive, memchr, base64, unicode-width:
   other crates pull them in anyway.
+- Speed: remembering that no row carries a block tag, to skip searching the scrollback every
+  frame (0.8 ms on the Pi): 25 subtle lines for a gain within noise. Also nothing to win from a
+  frame cap (vsync does it), copying cells out of the lock, bigger reads or one drawing pass.
 - Not built, on purpose: splits, input editor, collapse/bookmark, command palette, global
   hotkey, ligatures, images, blur, key config, regex search (cost or no need).
 - Wrapping `exec` in a function to keep blocks after `exec zsh`: would break `exec 3>&1`.

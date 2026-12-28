@@ -883,9 +883,11 @@ impl Tab {
         let mut frame = std::mem::take(&mut self.frame);
         frame.clear();
         let shared = self.session.state.clone();
+        // Asked before taking the lock: the window system can be slow to answer.
+        let size = self.window.inner_size();
         let state = shared.lock();
         self.refresh_search(&state);
-        self.draw_grid(gpu, theme, &mut frame, &state);
+        self.draw_grid(gpu, theme, &mut frame, &state, size);
         drop(state);
         self.draw_overlay(gpu, theme, &mut frame);
         self.frame = frame;
@@ -910,10 +912,10 @@ impl Tab {
         }
     }
 
-    fn draw_grid(&mut self, gpu: &mut Renderer, theme: &Theme, frame: &mut Frame, state: &State) {
+    fn draw_grid(&mut self, gpu: &mut Renderer, theme: &Theme, frame: &mut Frame, state: &State, size: PhysicalSize<u32>) {
         let m = self.metrics;
         let (cw, ch, pad) = (m.cell_width, m.cell_height, self.padding);
-        let width = self.window.inner_size().width as f32;
+        let width = size.width as f32;
         let term = &state.term;
         let grid = term.grid();
         let offset = grid.display_offset() as i32;
@@ -1103,7 +1105,7 @@ impl Tab {
 
         let history = grid.history_size();
         if offset > 0 && history > 0 {
-            let height = self.window.inner_size().height as f32;
+            let height = size.height as f32;
             let total = (history + rows) as f32;
             let thumb = (height * rows as f32 / total).max(ch);
             let top = (height - thumb) * (1.0 - offset as f32 / history as f32);
