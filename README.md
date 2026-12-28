@@ -2,16 +2,24 @@
 
 # Kubbur
 
-A small, fast macOS terminal with command blocks. No account, no telemetry, no
-network code.
+A small, fast macOS terminal with command blocks. No account, no telemetry. The only thing it
+goes online for by itself is the number of the newest version, see [Updating](#updating).
 
 ## Install (on the Mac)
 
     curl -fsSL https://raw.githubusercontent.com/bjornelvar/kubbur/main/scripts/install.sh | bash
 
-Needs macOS 12 or later, Apple or Intel. Run it again to update. Without admin rights the app goes to
+Needs macOS 12 or later, Apple or Intel. Without admin rights the app goes to
 `~/Applications`. Use this rather than downloading in a browser: the app is not signed by Apple, so
 macOS blocks a copy that came through one.
+
+### Updating
+
+Type `/update` in a tab. It installs the newest version if yours is older; quit Kubbur and open it
+again to get it. Nothing updates by itself.
+
+Each time Kubbur starts it asks GitHub for the newest version number in the background, after the windows
+are open. If there is a newer one, the next start says so in one grey line.
 
 ### Or build it
 

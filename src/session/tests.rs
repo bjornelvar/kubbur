@@ -681,6 +681,31 @@ fn the_login_shell_starts_quietly_below_the_greeting() {
 }
 
 #[test]
+fn update_installs_only_what_is_newer() {
+    // A curl that knows the newest release from a file, and has an installer that only says so.
+    let rc = r#"mkdir -p ~/bin; path=(~/bin $path)
+print -r -- '#!/bin/sh
+case "$*" in
+  *releases/latest*) [ -s ~/newest ] && printf %s "https://github.com/x/releases/tag/v$(cat ~/newest)" ;;
+  *) echo "echo installing" ;;
+esac' > ~/bin/curl; chmod +x ~/bin/curl"#;
+    let shell = Shell::start("update", rc, "", &[]);
+    shell.wait_prompt(0);
+    let have = env!("CARGO_PKG_VERSION");
+    let newest = format!("Kubbur {have} is the newest.");
+    let update = |id: u64, release: &str| {
+        shell.run(&format!("print -rn '{release}' > ~/newest"), id + 1);
+        shell.run("/update", id + 2);
+        output_text(&shell.session.state.lock().term, id + 1).unwrap()
+    };
+    assert_eq!(update(0, have), newest);
+    assert_eq!(update(2, "0.0.9"), newest);
+    assert_eq!(update(4, "100.0.0"), format!("Kubbur {have} → 100.0.0\ninstalling"));
+    assert_eq!(update(6, ""), "Kubbur: could not reach GitHub. Nothing was changed.");
+    assert_eq!(command(&shell, 7).1, Some(1));
+}
+
+#[test]
 fn a_tab_is_on_the_machine_for_as_long_as_ssh_runs() {
     let shell = Shell::start("place", "ssh() { read x }", "", &[]);
     let place = || crate::tab::place(&shell.session.state.lock());

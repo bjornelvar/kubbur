@@ -152,6 +152,26 @@ _kubbur_accept() {
 }
 
 # [local]
+# --- update ----------------------------------------------------------------
+
+# GitHub sends releases/latest on to the newest one, whose address ends in its version.
+/update() {
+  emulate -L zsh
+  autoload -Uz is-at-least
+  local have="${TERM_PROGRAM_VERSION%% *}" new
+  if ! new="$(command curl -fsSLI -m 20 -o /dev/null -w '%{url_effective}' https://github.com/bjornelvar/kubbur/releases/latest)"; then
+    print -u2 "Kubbur: could not reach GitHub. Nothing was changed."
+    return 1
+  fi
+  new="${new##*/v}"
+  if is-at-least "$new" "$have"; then
+    print -r -- "Kubbur $have is the newest."
+    return
+  fi
+  print -r -- "Kubbur $have → $new"
+  command curl -fsSL https://raw.githubusercontent.com/bjornelvar/kubbur/main/scripts/install.sh | command bash
+}
+
 # --- ssh -------------------------------------------------------------------
 
 # Interactive logins get this same integration on the other end. Anything else

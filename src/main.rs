@@ -13,6 +13,7 @@ mod search;
 mod session;
 mod tab;
 mod tint;
+mod update;
 mod word;
 
 use std::collections::HashMap;
@@ -65,6 +66,10 @@ struct App {
     warning: Option<String>,
     /// The day whose word was last shown.
     word_shown: Option<i64>,
+    /// Said once, in the first tab.
+    update: Option<String>,
+    /// Look for a newer version once the windows are open.
+    updates: bool,
     start_dir: Option<PathBuf>,
     start_launch: Option<Launch>,
     /// No DIR and no --launch: reopen what was open before, and remember what is open now.
@@ -114,6 +119,9 @@ impl App {
         window.set_ime_allowed(true);
 
         let mut greeting = config.word_of_the_day.then(|| word::today(&mut self.word_shown)).flatten();
+        if let Some(update) = self.update.take() {
+            greeting.get_or_insert_default().push_str(&update);
+        }
 
         // The first window waits a while for the GPU and the fonts. The shell does not need
         // either to start, so it starts now at the configured size and is resized once the
@@ -426,6 +434,9 @@ impl ApplicationHandler<UserEvent> for App {
             },
         }
         self.save_session();
+        if self.updates {
+            update::look();
+        }
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
@@ -616,6 +627,8 @@ fn main() {
     let new_here = !config::data_dir().exists();
     let warning = warning.or(new_here.then(|| HINT.to_string()));
     let config_restore = config.restore;
+    // `/update` is part of the shell integration, and installs the Mac app.
+    let updates = cfg!(target_os = "macos") && config.shell.integration;
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap_or_else(|e| fail(e.to_string()));
     let mut app = App {
         theme: config.theme().expect("checked when loading"),
@@ -623,6 +636,8 @@ fn main() {
         config_modified: config::modified(),
         warning,
         word_shown: None,
+        update: updates.then(update::notice).flatten(),
+        updates,
         start_dir,
         start_launch,
         plain_start,
