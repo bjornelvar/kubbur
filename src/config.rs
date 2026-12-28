@@ -194,6 +194,10 @@ impl Config {
         if !(4.0..=100.0).contains(&config.font.size) {
             return Err("font.size must be between 4 and 100".into());
         }
+        // The first shell starts at this size before the window exists.
+        if config.window.columns > 1000 || config.window.rows > 1000 {
+            return Err("window.columns and window.rows must be at most 1000".into());
+        }
         if !["none", "left", "right", "both"].contains(&config.option_as_alt.as_str()) {
             return Err("option_as_alt must be none, left, right or both".into());
         }
@@ -478,6 +482,27 @@ mod tests {
         let hosts = parse_ssh_hosts(text);
         assert_eq!(hosts, ["pi", "nas", "backup", "quoted", "single", "gate-way", "again_1"]);
         assert!(parse_ssh_hosts("").is_empty());
+    }
+
+    // The first shell is started at this size before the window exists, and a terminal of
+    // 65535 x 65535 cells wants 100 GB: the process dies at start-up, every time.
+    #[test]
+    fn a_window_too_big_to_allocate_is_a_mistake() {
+        assert!(Config::parse("[window]\ncolumns = 65535\nrows = 65535").is_err());
+        assert!(Config::parse("[window]\ncolumns = 300\nrows = 100").is_ok());
+        assert!(Config::parse("[window]\ncolumns = 0\nrows = 0").is_ok());
+    }
+
+    #[test]
+    fn damaged_ssh_config_gives_plain_names() {
+        use crate::session::fuzz::{Rng, damage};
+        let base = "Host pi\n  HostName x\nhost=nas  backup # c\nHOST = \"quoted\" 'single' \"two words\"\n\tHost *.e.com web? !no gate-way\n";
+        for seed in 0..300 {
+            let mut rng = Rng(seed + 1);
+            for host in parse_ssh_hosts(&damage(&mut rng, base)) {
+                assert!(!host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)), "{host:?}");
+            }
+        }
     }
 
     #[test]
