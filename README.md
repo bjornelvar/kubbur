@@ -61,6 +61,10 @@ The title bar says where you are, `📁 kubbur - ~/GitHub/app`, or what is runni
 `🐳 docker build - ~/GitHub/app`: the program and its subcommand, never its arguments. Tabs show the
 short form. A program that sets a title of its own keeps it, and so does a launch config.
 
+The first tab of the day starts with an Icelandic word, how to say it and what is inside it. The
+same word shows for everyone that day; the list is [src/words.txt](src/words.txt).
+`word_of_the_day = false` turns it off.
+
 Failed commands get a red edge and their exit code; anything over a second shows
 how long it took. When you scroll into long output its command stays pinned at
 the top; click it to jump there.
@@ -154,3 +158,10 @@ The container runs a Linux build. It has no native tabs; each tab is a window.
 MIT, see [LICENSE](LICENSE). Two fonts come along: JetBrains Mono, under the
 [Open Font License](assets/fonts/OFL.txt), and Symbols Nerd Font, for the icons `eza` and
 prompts print, under [MIT](assets/fonts/NerdFonts-LICENSE.txt).
+
+Most pronunciations of the words of the day are from two dictionaries under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), changed only in notation: the
+[Icelandic Pronunciation Dictionary for Language Technology](https://github.com/grammatek/iceprondict)
+(Anna Björk Nikulásdóttir, Bjarki Ármannsson, Bryndís Bergþórsdóttir, Eiríkur Rögnvaldsson) and the
+[General Icelandic pronunciation dictionary for ASR](https://repository.clarin.is/repository/xmlui/handle/20.500.12537/199)
+(Reykjavik University).

@@ -357,6 +357,8 @@ pub struct Spawn {
     pub cell: (u16, u16),
     pub dir: Option<PathBuf>,
     pub run: Vec<String>,
+    /// Printed above the first prompt.
+    pub greeting: Option<String>,
 }
 
 pub struct Session {
@@ -373,7 +375,9 @@ impl Session {
         let notify: Arc<NotifyFn> = Arc::new(notify);
         let mut options = tty::Options {
             shell: (!config.shell.program.is_empty())
-                .then(|| tty::Shell::new(config.shell.program.clone(), config.shell.args.clone())),
+                .then(|| (config.shell.program.clone(), config.shell.args.clone()))
+                .or_else(login_shell)
+                .map(|(program, args)| tty::Shell::new(program, args)),
             working_directory: spawn.dir.filter(|d| d.is_dir()).or_else(|| Some(config::home())),
             drain_on_exit: true,
             env: environment(config),
@@ -383,7 +387,7 @@ impl Session {
             // Without a shell there is no window, and so no way to see why or to fix the config.
             Err(e) if options.shell.is_some() => {
                 trouble = Some(format!("{e}.\r\nThis is your login shell instead. See shell.program in config.toml (Cmd+,).\r\n"));
-                options.shell = None;
+                options.shell = login_shell().map(|(program, args)| tty::Shell::new(program, args));
                 tty::new(&options, window_size(spawn.size, spawn.cell), 0)?
             },
             pty => pty?,
@@ -411,8 +415,8 @@ impl Session {
 
         let mut state = State::new(spawn.size, config.scrollback, listener.clone(), spawn.run);
         state.notify_after = notify::threshold(config);
-        if let Some(trouble) = trouble {
-            state.advance(trouble.as_bytes());
+        for text in [trouble, spawn.greeting].into_iter().flatten() {
+            state.advance(text.as_bytes());
         }
         let state = Arc::new(FairMutex::new(state));
         let changed = Arc::new(AtomicBool::new(false));
@@ -580,6 +584,21 @@ fn window_size(size: Size, cell: (u16, u16)) -> WindowSize {
         cell_width: cell.0,
         cell_height: cell.1,
     }
+}
+
+/// Your login shell as alacritty_terminal starts it, but with -q: no "Last login" on top.
+/// Without a name for either it is left to alacritty_terminal, which knows where else to look.
+#[cfg(target_os = "macos")]
+fn login_shell() -> Option<(String, Vec<String>)> {
+    let (user, shell) = (std::env::var("USER").ok()?, std::env::var("SHELL").ok()?);
+    let name = shell.rsplit('/').next()?;
+    let exec = format!("exec -a -{name} {shell}");
+    Some(("/usr/bin/login".into(), ["-qflp", &user, "/bin/zsh", "-fc", &exec].map(String::from).to_vec()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn login_shell() -> Option<(String, Vec<String>)> {
+    None
 }
 
 fn environment(config: &Config) -> HashMap<String, String> {

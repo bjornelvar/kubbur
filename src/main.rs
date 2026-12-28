@@ -12,6 +12,7 @@ mod restore;
 mod search;
 mod session;
 mod tab;
+mod word;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -109,6 +110,8 @@ impl App {
         // Dead keys (´ then a) and other input methods arrive as IME events.
         window.set_ime_allowed(true);
 
+        let greeting = || config.word_of_the_day.then(word::today).flatten();
+
         // The first window waits a while for the GPU and the fonts. The shell does not need
         // either to start, so it starts now at the configured size and is resized once the
         // cell size is known.
@@ -117,7 +120,7 @@ impl App {
             rows: (config.window.rows as usize).max(tab::MIN_ROWS),
         };
         let early = (self.renderer.is_none() && open.beside.is_none())
-            .then(|| start_shell(config, &self.proxy, &window, Spawn { size: guess, cell: (0, 0), dir: open.dir.clone(), run: open.run.clone() }))
+            .then(|| start_shell(config, &self.proxy, &window, Spawn { size: guess, cell: (0, 0), dir: open.dir.clone(), run: open.run.clone(), greeting: greeting() }))
             .transpose()?;
 
         let target = match &self.renderer {
@@ -162,7 +165,7 @@ impl App {
                 session.resize(size, cell);
                 session
             },
-            None => start_shell(config, &self.proxy, &window, Spawn { size, cell, dir: open.dir, run: open.run })?,
+            None => start_shell(config, &self.proxy, &window, Spawn { size, cell, dir: open.dir, run: open.run, greeting: greeting() })?,
         };
 
         #[cfg(target_os = "macos")]

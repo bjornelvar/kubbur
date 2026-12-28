@@ -43,6 +43,8 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 
 ## Try on the Mac
 
+- Word of the day: in the first tab of the day only, in front after the tabs are restored, and again the next
+  day in a Kubbur that was left open. No "Last login" in any tab.
 - The font is JetBrains Mono without having it installed (it is inside the app); bold and italic
   too: `printf '\e[1mbold \e[0;3mitalic \e[1;3mboth\e[0m\n'`. Under `cargo run` it is Menlo unless installed.
 - A click in the line you are typing moves the cursor; with a grey suggestion showing, a click

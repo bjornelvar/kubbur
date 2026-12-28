@@ -18,6 +18,8 @@ pub struct Config {
     pub option_as_alt: String,
     /// Seconds a command must have run for its end to be announced when its tab is not in front. 0 is off.
     pub notify_after: u64,
+    /// An Icelandic word in the first tab of the day.
+    pub word_of_the_day: bool,
     pub font: Font,
     pub window: Window,
     pub shell: Shell,
@@ -33,6 +35,7 @@ impl Default for Config {
             restore: true,
             option_as_alt: "none".into(),
             notify_after: 10,
+            word_of_the_day: true,
             font: Font::default(),
             window: Window::default(),
             shell: Shell::default(),

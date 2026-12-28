@@ -29,7 +29,7 @@ impl Shell {
         config.shell.args = vec![format!("HOME={}", home.display()), "zsh".into(), "-i".into()];
         let run = run.iter().map(|s| s.to_string()).collect();
         config.notify_after = 1;
-        let spawn = Spawn { size: SIZE, cell: (8, 16), dir: Some(home), run };
+        let spawn = Spawn { size: SIZE, cell: (8, 16), dir: Some(home), run, greeting: None };
         let notes = Arc::new(Mutex::new(Vec::new()));
         let sink = notes.clone();
         let notify = move |notice| {
@@ -655,9 +655,29 @@ fn a_shell_that_does_not_exist_is_replaced_and_named() {
     let mut config = Config::default();
     config.shell.integration = false;
     config.shell.program = "/nope/fish".into();
-    let spawn = Spawn { size: SIZE, cell: (8, 16), dir: None, run: Vec::new() };
+    let spawn = Spawn { size: SIZE, cell: (8, 16), dir: None, run: Vec::new(), greeting: None };
     let session = Session::spawn(&config, spawn, |_| {}).unwrap();
     assert!(screen(&session.state.lock()).contains("/nope/fish"));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn the_login_shell_starts_quietly_below_the_greeting() {
+    let mut config = Config::default();
+    config.shell.integration = false;
+    // Not your own .zshrc and history: `login` sets HOME back, but leaves ZDOTDIR.
+    let home = std::env::temp_dir().join(format!("kubbur-test-{}-login", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(".zshrc"), "PS1='%% '\n").unwrap();
+    let Some((program, args)) = login_shell() else { return };
+    config.shell.program = "/usr/bin/env".into();
+    config.shell.args = [format!("ZDOTDIR={}", home.display()), program].into_iter().chain(args).collect();
+    let spawn = Spawn { size: SIZE, cell: (8, 16), dir: Some(home), run: Vec::new(), greeting: Some("halló\r\n".into()) };
+    let shell = Shell { session: Session::spawn(&config, spawn, |_| {}).unwrap(), notes: Default::default() };
+    shell.session.write("echo \"is $0\"\r");
+    shell.wait("the shell", |s| screen(s).contains("\nis -"));
+    let screen = screen(&shell.session.state.lock());
+    assert!(screen.starts_with("halló\n") && !screen.contains("Last login") && screen.contains("% "), "{screen}");
 }
 
 #[test]
@@ -800,7 +820,7 @@ fn closed_sessions_leave_no_threads_or_descriptors() {
     config.shell.integration = false;
     config.shell.program = "/bin/sh".into();
     let open_and_close = |wait: bool| {
-        let spawn = Spawn { size: SIZE, cell: (8, 16), dir: None, run: Vec::new() };
+        let spawn = Spawn { size: SIZE, cell: (8, 16), dir: None, run: Vec::new(), greeting: None };
         let session = Session::spawn(&config, spawn, |_| {}).unwrap();
         session.write("echo hi\r");
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -847,7 +867,7 @@ fn closing_a_tab_ends_its_shell() {
         config.shell.integration = false;
         config.shell.program = "/bin/sh".into();
         config.shell.args = vec!["-c".into(), script.into()];
-        let spawn = Spawn { size: SIZE, cell: (8, 16), dir: None, run: Vec::new() };
+        let spawn = Spawn { size: SIZE, cell: (8, 16), dir: None, run: Vec::new(), greeting: None };
         let session = Session::spawn(&config, spawn, |_| {}).unwrap();
         assert!(within(&|| screen(&session.state.lock()).contains("ready")));
         let shell = session.pty.as_ref().unwrap().child().id() as i32;
