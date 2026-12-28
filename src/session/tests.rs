@@ -765,8 +765,17 @@ fn a_selection_in_cleared_history_is_dropped_with_it() {
     assert_eq!(state.term.selection_to_string(), None);
 }
 
-fn count(dir: &str) -> usize {
-    std::fs::read_dir(dir).map_or(0, |d| d.count())
+fn threads_now() -> usize {
+    if cfg!(target_os = "macos") {
+        // One line per thread, below a heading.
+        let out = std::process::Command::new("ps").args(["-M", &std::process::id().to_string()]).output().unwrap();
+        return String::from_utf8_lossy(&out.stdout).lines().count() - 1;
+    }
+    std::fs::read_dir("/proc/self/task").unwrap().count()
+}
+
+fn descriptors_now() -> usize {
+    std::fs::read_dir("/dev/fd").unwrap().count()
 }
 
 // Opening and closing tabs over and over must not leave threads or descriptors behind.
@@ -798,24 +807,24 @@ fn closed_sessions_leave_no_threads_or_descriptors() {
             std::thread::sleep(Duration::from_millis(1));
         }
     };
-    let threads = count("/proc/self/task");
+    let threads = threads_now();
     for i in 0..5 {
         open_and_close(i % 2 == 0);
     }
     let settle = |threads: usize| {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while count("/proc/self/task") > threads && Instant::now() < deadline {
+        while threads_now() > threads && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
     };
     settle(threads);
-    let fds = count("/proc/self/fd");
+    let fds = descriptors_now();
     let n = std::env::var("KUBBUR_LEAK_SESSIONS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
     for i in 0..n {
         open_and_close(i % 2 == 0);
     }
     settle(threads);
-    let (threads_after, fds_after) = (count("/proc/self/task"), count("/proc/self/fd"));
+    let (threads_after, fds_after) = (threads_now(), descriptors_now());
     println!("{n} sessions: threads {threads} -> {threads_after}, descriptors {fds} -> {fds_after}");
     assert!(threads_after <= threads, "threads {threads} -> {threads_after}");
     assert!(fds_after <= fds, "descriptors {fds} -> {fds_after}");
