@@ -63,6 +63,8 @@ struct App {
     config_modified: Option<SystemTime>,
     /// Shown in the first window.
     warning: Option<String>,
+    /// The day whose word was last shown.
+    word_shown: Option<i64>,
     start_dir: Option<PathBuf>,
     start_launch: Option<Launch>,
     /// No DIR and no --launch: reopen what was open before, and remember what is open now.
@@ -111,7 +113,7 @@ impl App {
         // Dead keys (´ then a) and other input methods arrive as IME events.
         window.set_ime_allowed(true);
 
-        let greeting = || config.word_of_the_day.then(word::today).flatten();
+        let mut greeting = config.word_of_the_day.then(|| word::today(&mut self.word_shown)).flatten();
 
         // The first window waits a while for the GPU and the fonts. The shell does not need
         // either to start, so it starts now at the configured size and is resized once the
@@ -121,7 +123,7 @@ impl App {
             rows: (config.window.rows as usize).max(tab::MIN_ROWS),
         };
         let early = (self.renderer.is_none() && open.beside.is_none())
-            .then(|| start_shell(config, &self.proxy, &window, Spawn { size: guess, cell: (0, 0), dir: open.dir.clone(), run: open.run.clone(), greeting: greeting() }))
+            .then(|| start_shell(config, &self.proxy, &window, Spawn { size: guess, cell: (0, 0), dir: open.dir.clone(), run: open.run.clone(), greeting: greeting.take() }))
             .transpose()?;
 
         let target = match &self.renderer {
@@ -166,7 +168,7 @@ impl App {
                 session.resize(size, cell);
                 session
             },
-            None => start_shell(config, &self.proxy, &window, Spawn { size, cell, dir: open.dir, run: open.run, greeting: greeting() })?,
+            None => start_shell(config, &self.proxy, &window, Spawn { size, cell, dir: open.dir, run: open.run, greeting })?,
         };
 
         #[cfg(target_os = "macos")]
@@ -620,6 +622,7 @@ fn main() {
         config,
         config_modified: config::modified(),
         warning,
+        word_shown: None,
         start_dir,
         start_launch,
         plain_start,

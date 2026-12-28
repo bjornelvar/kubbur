@@ -1,6 +1,6 @@
 # Word of the day
 
-An Icelandic word in the first tab of the day, in place of macOS's "Last login" line.
+An Icelandic word in the first tab, in place of macOS's "Last login" line.
 
 ## Why
 
@@ -18,7 +18,8 @@ It is ordinary output above the first prompt: it scrolls away, can be selected, 
 
 ## How it behaves
 
-- It shows in the first tab opened each day, by the Mac's own clock and time zone. Other tabs start clean.
+- It shows in the first tab every time Kubbur starts, and in the first one of a new day if it was left
+  open, by the Mac's own clock and time zone. Other tabs start clean.
 - Everyone gets the same word on the same day: the day's number picks from the list, which starts
   over at its end.
 - "Last login" goes away in every tab, whether or not the word is on. The same switch also silences
@@ -42,9 +43,7 @@ It is ordinary output above the first prompt: it scrolls away, can be selected, 
 ## How it is built
 
 - `src/words.txt`: one word per line, four fields with tabs between them, built into the program.
-- `src/word.rs`: picks the word for a day and lays it out. The last day shown is kept in a small
-  file in Kubbur's data folder. If that cannot be read or written, nothing breaks: the word may
-  show again.
+- `src/word.rs`: picks the word for a day and lays it out. Nothing is saved.
 - The text goes to the terminal before the shell's first output, the way the note about a missing
   shell does now (`Session::spawn`).
 - With no `shell.program` set, Kubbur starts `/usr/bin/login` itself, as alacritty_terminal does
@@ -55,7 +54,7 @@ It is ordinary output above the first prompt: it scrolls away, can be selected, 
 
 - Every line of the list has four fields that are filled in, and no word is there twice.
 - The same day gives the same word, the next day another, and any day number gives some word.
-- The word shows once a day, again the next day, and never when it is turned off.
+- The word shows once per start, again the next day, and never when it is turned off.
 - A login shell still starts as one, without "Last login".
 
 ## Approaches

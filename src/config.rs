@@ -21,7 +21,7 @@ pub struct Config {
     pub option_as_alt: String,
     /// Seconds a command must have run for its end to be announced when its tab is not in front. 0 is off.
     pub notify_after: u64,
-    /// An Icelandic word in the first tab of the day.
+    /// An Icelandic word in the first tab.
     pub word_of_the_day: bool,
     /// A background colour for every machine you ssh into.
     pub ssh_tint: bool,

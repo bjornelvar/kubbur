@@ -61,8 +61,9 @@ The title bar says where you are, `📁 kubbur - ~/GitHub/app`, or what is runni
 `🐳 docker build - ~/GitHub/app`: the program and its subcommand, never its arguments. Tabs show the
 short form. A program that sets a title of its own keeps it, and so does a launch config.
 
-The first tab of the day starts with an Icelandic word, how to say it and what is inside it. The
-same word shows for everyone that day; the list is [src/words.txt](src/words.txt).
+When Kubbur starts, the first tab has an Icelandic word on top, how to say it and what is inside it.
+There is a new one each day, the same for everyone; the list is [src/words.txt](src/words.txt), and
+`scripts/words.sh` goes through it.
 `word_of_the_day = false` turns it off.
 
 While `ssh` runs, the window has a background of its own for that machine, always the same one. The
