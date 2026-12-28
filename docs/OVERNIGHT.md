@@ -59,11 +59,14 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
    atomically, so it survives a crash. Closing the last tab yourself means nothing to
    restore; quitting restores. `restore = true` in the config. No scrollback, no commands.
 4. Fewer dependencies: done, see below. What is left is wgpu, item 5.
-5. **Metal renderer** on branch `metal`: replace wgpu on the Mac with objc2-metal
-   directly. Linux keeps wgpu, so tests still run here.
+5. Metal renderer: written, on branch `metal` (115 to 77 crates), never run. Merge it only
+   after it has been tried on the Mac; how is described in docs/OVERNIGHT.md on that branch.
 6. Speed: profiled, see below.
 7. Features: done, see below. Maybe later: Option+click moves the cursor on the prompt line;
    a light/dark theme pair.
+
+8. **Last rounds**: fresh review of all code written tonight (git diff main..overnight), fix
+   what is proven; measure and shorten start-up and the time to open a tab. Then stop.
 
 ## Done
 
