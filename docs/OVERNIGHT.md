@@ -65,7 +65,10 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 7. Features: done, see below. Maybe later: Option+click moves the cursor on the prompt line;
    a light/dark theme pair.
 
-8. Last rounds: done. Nothing left that is worth building before the Mac has been tried.
+8. **Reliability**: real ssh logins again since the scripts changed (/tmp/sshd.sh); soak test
+   (hundreds of tabs opened and closed: memory, threads, file descriptors, processes); random
+   bytes into the scanner and terminal; fix what turns up.
+9. Then maybe: Option+click moves the cursor on the prompt line; follow the system's light/dark.
 
 ## Done
 
