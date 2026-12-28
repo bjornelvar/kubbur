@@ -74,6 +74,10 @@ There is a new one each day, the same for everyone; the list is [src/words.txt](
 `scripts/words.sh` goes through it.
 `word_of_the_day = false` turns it off.
 
+If you list files with [eza](https://eza.rocks), folders have an icon with `--icons` and other icons
+are left out. In a git repository, what git ignores is paler. A theme or an `eza` function of your own
+turns that off.
+
 While `ssh` runs, the window has a background of its own for that machine, always the same one. The
 name picks from 12 colours, and hosts in `~/.ssh/config` do not share one until there are more than
 that. Choose your own under `[tints]`, for a host or for a folder and all inside it:

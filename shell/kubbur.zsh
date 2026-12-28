@@ -192,6 +192,41 @@ _kubbur_restart() {
   kill $pid
 }
 
+# --- eza -------------------------------------------------------------------
+
+# What git ignores is paler when eza lists a folder. It has no such setting, so it gets a theme
+# with the names, unless you have one of your own.
+_kubbur_eza() {
+  emulate -L zsh
+  local dir name kind theme config="$_kubbur_dir/eza"
+  local -a dirs names own
+  for name in "$@"; do [[ "$name" != -* && -d "$name" ]] && dirs+=("$name"); done
+  own=({"${XDG_CONFIG_HOME:-$HOME/.config}","$HOME/Library/Application Support"}/eza/theme.y*ml(N))
+  if [[ -t 1 && -z "$EZA_CONFIG_DIR" ]] && (( $#dirs < 2 && ! $#own )); then
+    dir="${dirs[1]:-.}"
+    names=("$dir"/*(DN:t))
+    names=("${(@0)$(print -rN -- . "./${(@)^names}" | command git -C "$dir" check-ignore -z --stdin 2>/dev/null)}")
+    # In an ignored folder everything is, and nothing would stand out.
+    [[ "$names[1]" == . ]] && names=()
+    for name in "${(@)names#./}"; do
+      [[ -n "$name" && "$name" != *[[:cntrl:]]* ]] || continue
+      # The colours eza has for these.
+      if [[ -h "$dir/$name" ]]; then kind="foreground: Cyan, "
+      elif [[ -d "$dir/$name" ]]; then kind="foreground: Blue, is_bold: true, "
+      elif [[ -x "$dir/$name" ]]; then kind="foreground: Green, is_bold: true, "
+      else kind=""
+      fi
+      kind="{${kind}is_dimmed: true}"
+      theme+="  '${name//\'/''}': {filename: $kind, icon: {style: $kind}}"$'\n'
+    done
+  fi
+  if [[ -n "$theme" ]] && { [[ -d "$config" ]] || command mkdir -p "$config" } && print -rn -- $'filenames:\n'"$theme" >| "$config/theme.yml"; then
+    EZA_CONFIG_DIR="$config" command eza "$@"
+  else
+    command eza "$@"
+  fi
+}
+
 # --- ssh -------------------------------------------------------------------
 
 # Interactive logins get this same integration on the other end. Anything else
@@ -268,6 +303,9 @@ _kubbur_setup() {
   if (( _kubbur_ssh && ! $+functions[ssh] )); then
     functions[ssh]='_kubbur_ssh "$@"'
   fi
+  # [local]
+  (( $+commands[eza] && ! $+functions[eza] )) && functions[eza]='_kubbur_eza "$@"'
+  # [end]
   (exit $code)
   _kubbur_precmd
 }

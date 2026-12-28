@@ -681,6 +681,36 @@ fn the_login_shell_starts_quietly_below_the_greeting() {
 }
 
 #[test]
+fn ls_draws_what_git_ignores_paler() {
+    // An eza that says what it was given.
+    let rc = r#"mkdir -p ~/bin; path=(~/bin $path)
+print -r -- '#!/bin/sh
+echo "args: $*"; [ -z "$EZA_CONFIG_DIR" ] || cat "$EZA_CONFIG_DIR/theme.yml"' > ~/bin/eza; chmod +x ~/bin/eza
+alias ls='eza -a'; export GIT_CONFIG_GLOBAL=/dev/null
+rm -rf ~/repo; mkdir -p ~/repo/out/deep ~/repo/src; cd ~/repo; git init -q
+print -l out '*.log' > .gitignore; touch "it's.log" $'new
+line.log' kept src/a.log"#;
+    let shell = Shell::start("eza", rc, "", &[]);
+    shell.wait_prompt(0);
+    let run = |id: u64, line: &str| {
+        shell.run(line, id + 1);
+        output_text(&shell.session.state.lock().term, id).unwrap()
+    };
+    let here = run(0, "ls");
+    assert!(here.starts_with("args: -a\nfilenames:\n") && here.contains("'it''s.log'") && here.contains("'out'"), "{here}");
+    assert!(!here.contains("kept") && !here.contains("src") && !here.contains("line.log"), "{here}");
+    run(1, "clear");
+    let other = run(2, "ls src");
+    assert!(other.contains("args: -a src") && other.contains("'a.log'") && !other.contains("'out'"), "{other}");
+    // Nothing ignored, everything ignored, not on the screen, a theme of your own.
+    assert_eq!(run(3, "ls .git"), "args: -a .git");
+    assert_eq!(run(4, "ls out"), "args: -a out");
+    assert_eq!(run(5, "ls | cat"), "args: -a");
+    run(6, "mkdir ~/own; echo mine > ~/own/theme.yml");
+    assert_eq!(run(7, "EZA_CONFIG_DIR=~/own ls"), "args: -a\nmine");
+}
+
+#[test]
 fn update_installs_only_what_is_newer() {
     // A curl that knows the newest release from a file, and has an installer that only says so. A ps
     // that knows no Kubbur, as the tests may run in one, until ~/pid names what to take for it.
