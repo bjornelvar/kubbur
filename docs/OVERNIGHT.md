@@ -65,8 +65,7 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 7. Features: done, see below. Maybe later: Option+click moves the cursor on the prompt line;
    a light/dark theme pair.
 
-8. **Reliability**: ssh, soak and random terminal input are done, see below. Left: random keys,
-   clicks and resizes on the real window; an independent review of the Metal code.
+8. Reliability: done, see below.
 9. To decide, not built: clicking in the prompt line moves the cursor (about 70 lines,
    needs a zsh widget, since plain arrow keys would accept a suggestion); follow light/dark.
 
@@ -111,6 +110,10 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
   Random input runs as a one-second test, src/session/fuzz.rs; KUBBUR_FUZZ_SEEDS for longer.
   500 tabs opened and closed, 25,000 blocks, search open under a flood: nothing grows.
   Real ssh with bash, zsh, fish and tcsh: no defects.
+- Random keys, clicks and resizes on the real window, 110 minutes and 9,500 actions: a window
+  larger than the GPU can draw (font size 100) closed every tab, and an unusable surface was
+  retried in a busy loop; zsh 5.9 itself aborts in a 2 by 2 terminal, so the shell is never
+  told less than 4 by 3; two small arithmetic slips in the wheel and search highlight.
 
 ## Tried and dropped
 

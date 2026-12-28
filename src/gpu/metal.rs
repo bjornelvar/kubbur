@@ -24,7 +24,7 @@ use objc2_quartz_core::{CALayer, CAMetalDrawable, CAMetalLayer, CATransaction};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
-use super::Quad;
+use super::{Quad, surface_extent};
 use crate::config::Rgb;
 
 type Device = Retained<ProtocolObject<dyn MTLDevice>>;
@@ -145,11 +145,12 @@ impl Gpu {
         root.addSublayer(&layer);
 
         let size = window.inner_size();
+        let (width, height) = surface_extent(size.width, size.height, self.max_texture());
         Ok(Target {
             layer,
             view: view.retain(),
-            width: size.width.max(1),
-            height: size.height.max(1),
+            width,
+            height,
             applied: None,
             seen: false,
             blind: 0,
@@ -159,13 +160,12 @@ impl Gpu {
 
     /// The layer follows at the next frame, which a resize always asks for.
     pub fn resize(&self, target: &mut Target, width: u32, height: u32) {
-        target.width = width.max(1);
-        target.height = height.max(1);
+        (target.width, target.height) = surface_extent(width, height, self.max_texture());
     }
 
-    pub fn max_atlas(&self) -> u32 {
-        // Every GPU that runs Metal on a Mac does at least 8192.
-        4096
+    pub fn max_texture(&self) -> u32 {
+        // Every M-series GPU, by Apple's Metal feature set tables; the newest do more.
+        16384
     }
 
     /// A new texture: the old one may still be read by frames in flight, and it stays alive

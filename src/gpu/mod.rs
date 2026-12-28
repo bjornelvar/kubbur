@@ -3,7 +3,7 @@
 //!
 //! - `Gpu::new(window, atlas) -> (Gpu, Target)`: the device and the first window's target.
 //! - `add_window(window) -> Target`, `resize(target, w, h)`.
-//! - `max_atlas() -> u32`: the largest glyph atlas side to ask for.
+//! - `max_texture() -> u32`: the largest side the GPU can make, for the atlas and for a window.
 //! - `atlas(size)`: replace the atlas with an empty one. The old one stays alive for frames
 //!   still using it, so a reset never rewrites pixels the GPU may be reading.
 //! - `upload(x, y, w, h, rgba)`: pixels of one glyph, always into space not used since `atlas`.
@@ -32,3 +32,21 @@ pub struct Quad {
 }
 
 const _: () = assert!(size_of::<Quad>() == 40);
+
+/// The size to draw a window at: not empty, and not beyond what the GPU can make.
+fn surface_extent(width: u32, height: u32, max: u32) -> (u32, u32) {
+    (width.clamp(1, max), height.clamp(1, max))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surface_stays_within_the_gpu_limit() {
+        assert_eq!(surface_extent(8820, 5012, 8192), (8192, 5012));
+        assert_eq!(surface_extent(100, 20000, 8192), (100, 8192));
+        assert_eq!(surface_extent(0, 0, 8192), (1, 1));
+        assert_eq!(surface_extent(800, 600, 8192), (800, 600));
+    }
+}

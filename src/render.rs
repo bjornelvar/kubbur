@@ -89,7 +89,7 @@ pub struct Renderer {
 impl Renderer {
     pub fn new(window: &Arc<Window>, font: Font) -> Result<(Self, Target), String> {
         let (gpu, target) = Gpu::new(window, ATLAS)?;
-        let max_atlas = MAX_ATLAS.min(gpu.max_atlas()).max(ATLAS);
+        let max_atlas = MAX_ATLAS.min(gpu.max_texture()).max(ATLAS);
         let renderer = Self {
             gpu,
             atlas_size: ATLAS,
@@ -110,6 +110,11 @@ impl Renderer {
 
     pub fn resize(&self, target: &mut Target, width: u32, height: u32) {
         self.gpu.resize(target, width, height);
+    }
+
+    /// The largest width or height a window can be drawn at.
+    pub fn max_surface(&self) -> u32 {
+        self.gpu.max_texture()
     }
 
     pub fn set_font(&mut self, font: Font) {

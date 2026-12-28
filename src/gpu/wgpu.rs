@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use winit::window::Window;
 
-use super::Quad;
+use super::{Quad, surface_extent};
 use crate::config::Rgb;
 
 /// The value of a future that is done at once. wgpu's native backends answer these requests
@@ -21,6 +21,8 @@ fn now<T>(future: impl std::future::Future<Output = T>) -> Result<T, String> {
 pub struct Target {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /// Frames in a row that could not be shown.
+    failures: u32,
 }
 
 pub struct Gpu {
@@ -119,24 +121,25 @@ impl Gpu {
 
     fn target(&self, surface: wgpu::Surface<'static>, window: &Window) -> Target {
         let size = window.inner_size();
+        let (width, height) = surface_extent(size.width, size.height, self.max_texture());
         let mut config = surface
-            .get_default_config(&self.adapter, size.width.max(1), size.height.max(1))
+            .get_default_config(&self.adapter, width, height)
             .expect("every window uses the same GPU");
         config.format = self.format;
         config.view_formats = vec![];
         config.present_mode = wgpu::PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 1;
         surface.configure(&self.device, &config);
-        Target { surface, config }
+        Target { surface, config, failures: 0 }
     }
 
     pub fn resize(&self, target: &mut Target, width: u32, height: u32) {
-        target.config.width = width.max(1);
-        target.config.height = height.max(1);
+        (target.config.width, target.config.height) = surface_extent(width, height, self.max_texture());
+        target.failures = 0;
         target.surface.configure(&self.device, &target.config);
     }
 
-    pub fn max_atlas(&self) -> u32 {
+    pub fn max_texture(&self) -> u32 {
         self.device.limits().max_texture_dimension_2d
     }
 
@@ -168,20 +171,20 @@ impl Gpu {
                 // The texture must be gone before the surface can be configured again.
                 drop(texture);
                 target.surface.configure(&self.device, &target.config);
-                return false;
+                return !retry(&mut target.failures);
             },
             Current::Outdated => {
                 target.surface.configure(&self.device, &target.config);
-                return false;
+                return !retry(&mut target.failures);
             },
             Current::Lost => {
                 if let Ok(surface) = self.instance.create_surface(window.clone()) {
                     surface.configure(&self.device, &target.config);
                     target.surface = surface;
                 }
-                return false;
+                return !retry(&mut target.failures);
             },
-            Current::Timeout => return false,
+            Current::Timeout => return !retry(&mut target.failures),
             // Nothing to see; the window asks for a redraw when it is visible again.
             Current::Occluded => return true,
             Current::Validation => {
@@ -189,6 +192,7 @@ impl Gpu {
                 return true;
             },
         };
+        target.failures = 0;
 
         if quads.len() as u64 * size_of::<Quad>() as u64 > self.vertices.size() {
             self.vertices = vertex_buffer(&self.device, quads.len().next_power_of_two());
@@ -223,6 +227,16 @@ impl Gpu {
         self.queue.present(texture);
         true
     }
+}
+
+/// How many times in a row a frame is tried again at once before waiting for the next event.
+const MAX_RETRIES: u32 = 8;
+
+/// Whether a frame that could not be shown should be tried again now. A surface that stays
+/// unusable (a window beyond what the GPU takes, say) must not turn into a busy loop.
+fn retry(failures: &mut u32) -> bool {
+    *failures += 1;
+    *failures <= MAX_RETRIES
 }
 
 fn atlas_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
@@ -269,4 +283,15 @@ fn vertex_buffer(device: &wgpu::Device, quads: usize) -> wgpu::Buffer {
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_surface_that_stays_broken_is_not_retried_for_ever() {
+        let mut failures = 0;
+        assert_eq!((0..100).take_while(|_| retry(&mut failures)).count(), MAX_RETRIES as usize);
+    }
 }
