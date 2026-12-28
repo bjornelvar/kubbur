@@ -21,6 +21,10 @@ Measured on the Pi with software rendering, so only for comparison: window after
 85 ms, idle CPU 0, memory 107 MB at start and 135 MB after output, `cat` of 14 MB in
 2.3 to 2.5 s, 76 crates in the Mac build.
 
+`KubburSymbols-Regular.ttf` is Symbols Nerd Font 3.5.1 cut down with fontTools to U+E0B4 to U+E0D7 and the
+folder, U+E5FF, and renamed: 15 KB in place of 2.5 MB. `image` in `src/render.rs` has the list of
+what `eza` prints for folders.
+
 ## Known limits
 
 A click in a typed line that has tabs in it (from a paste) lands a few characters

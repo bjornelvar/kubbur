@@ -10,7 +10,6 @@ use crossfont::{
 use unicode_width::UnicodeWidthChar;
 use winit::window::Window;
 
-use crate::blocks::is_icon;
 use crate::config::{Font, Rgb};
 use crate::gpu::{Gpu, Quad};
 pub use crate::gpu::Target;
@@ -305,24 +304,27 @@ impl Renderer {
 
 /// The picture of a character, and whether it is only the font's stand-in box.
 fn image(rasterizer: &mut Rasterizer, character: char, font_key: FontKey, size: Size) -> Option<(RasterizedGlyph, bool)> {
-    let mut fonts = [Some(font_key), None];
-    if is_icon(character) {
-        fonts[1] = rasterizer.load_font(&FontDesc::new("Symbols Nerd Font", Style::Specific("Regular".into())), size).ok();
-        // First, as some of the Mac's own fonts have other signs in the same places. Not for
-        // the prompt separators, which a text font that has them fits to the cell.
-        if !matches!(character, '\u{e0a0}'..='\u{e0d7}') {
-            fonts.reverse();
-        }
+    let mut symbols = || rasterizer.load_font(&FontDesc::new("Kubbur Symbols", Style::Specific("Regular".into())), size).ok();
+    // Nerd Fonts keep their icons among the private characters, where some of the Mac's own fonts
+    // have other signs: those would show up for any that are asked for and missing.
+    let (character, font_key) = match character {
+        // Prompt separators that a text font can have, and then fits to the cell.
+        '\u{e0a0}'..='\u{e0b3}' => (character, font_key),
+        // The other shapes prompts are built from.
+        '\u{e0b4}'..='\u{e0d7}' => (character, symbols()?),
+        // What `eza` prints for a folder, some by their name, and for nothing else.
+        '\u{e5fa}'..='\u{e5fd}' | '\u{e5ff}' | '\u{ebe5}' | '\u{f108}' | '\u{f115}' | '\u{f1f8}' | '\u{f01f0}'
+        | '\u{f024c}' | '\u{f024d}' | '\u{f024f}' | '\u{f069d}' | '\u{f08ac}' | '\u{f08de}' | '\u{f0c82}'
+        | '\u{f0fce}' | '\u{f10b5}' | '\u{f1359}' | '\u{f179e}' | '\u{f19fc}' => ('\u{e5ff}', symbols()?),
+        // No other icons: they stay blank.
+        '\u{e000}'..='\u{f5ff}' | '\u{f0000}'..='\u{f1fff}' => return None,
+        _ => (character, font_key),
+    };
+    match rasterizer.get_glyph(GlyphKey { character, font_key, size }) {
+        Ok(image) => Some((image, false)),
+        Err(FontError::MissingGlyph(image)) => Some((image, true)),
+        Err(_) => None,
     }
-    let mut stand_in = None;
-    for font_key in fonts.into_iter().flatten() {
-        match rasterizer.get_glyph(GlyphKey { character, font_key, size }) {
-            Ok(image) => return Some((image, false)),
-            Err(FontError::MissingGlyph(image)) => stand_in = Some((image, true)),
-            Err(_) => {},
-        }
-    }
-    stand_in
 }
 
 /// Masks go into the alpha channel; colour glyphs are already premultiplied.
@@ -396,24 +398,30 @@ mod tests {
     }
 
     #[test]
-    fn icons_are_drawn() {
+    fn folders_are_drawn_and_no_other_icons() {
         #[cfg(target_os = "macos")]
         {
             register("JetBrainsMono-Regular.ttf");
-            register("SymbolsNerdFont-Regular.ttf");
+            register("KubburSymbols-Regular.ttf");
         }
         let mut rasterizer = Rasterizer::new().unwrap();
         let size = Size::new(26.0);
         let mut load = |family: &str| rasterizer.load_font(&FontDesc::new(family, Style::Specific("Regular".into())), size).unwrap();
-        let (text, icons) = (load("JetBrains Mono"), load("Symbols Nerd Font"));
+        let (text, symbols) = (load("JetBrains Mono"), load("Kubbur Symbols"));
         let mut own = |character, font_key| rgba(&rasterizer.get_glyph(GlyphKey { character, font_key, size }).unwrap());
-        // What `eza` prints for a folder, .gitignore and a lock file, a sign that the Mac's Hiragino
-        // Sans has something else for, and a prompt separator, which the text font has itself.
-        let expected = [('\u{e5ff}', icons), ('\u{f02a2}', icons), ('\u{e672}', icons), ('\u{e76c}', icons), ('\u{e0b0}', text), ('a', text)]
-            .map(|(c, font)| (c, own(c, font)));
+        let folder = own('\u{e5ff}', symbols);
+        // `src`, an empty folder, two shapes for prompts of which the text font has the second, and
+        // the Mac's own apple.
+        let expected = [('\u{e5ff}', folder.clone()), ('\u{f08de}', folder.clone()), ('\u{f115}', folder)]
+            .into_iter()
+            .chain([('\u{e0b4}', symbols), ('\u{e0b0}', text), ('a', text), ('\u{f8ff}', text)].map(|(c, font)| (c, own(c, font))));
         for (c, pixels) in expected {
             let (image, missing) = image(&mut rasterizer, c, text, size).unwrap();
             assert!(!missing && rgba(&image) == pixels, "{c:?}, missing: {missing}");
+        }
+        // .gitignore, a lock file, and a sign that the Mac's Hiragino Sans has something else for.
+        for c in ['\u{f02a2}', '\u{e672}', '\u{e76c}'] {
+            assert!(image(&mut rasterizer, c, text, size).is_none(), "{c:?}");
         }
     }
 }

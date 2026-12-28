@@ -304,7 +304,7 @@ pub fn copy_text<T>(term: &Term<T>, block: &Block) -> Option<String> {
 }
 
 /// One of the private characters that Nerd Fonts keep their icons in.
-pub fn is_icon(c: char) -> bool {
+fn is_icon(c: char) -> bool {
     matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}')
 }
 

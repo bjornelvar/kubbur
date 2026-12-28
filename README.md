@@ -175,8 +175,8 @@ The container runs a Linux build. It has no native tabs; each tab is a window.
 ## License
 
 MIT, see [LICENSE](LICENSE). Two fonts come along: JetBrains Mono, under the
-[Open Font License](assets/fonts/OFL.txt), and Symbols Nerd Font, for the icons `eza` and
-prompts print, under [MIT](assets/fonts/NerdFonts-LICENSE.txt).
+[Open Font License](assets/fonts/OFL.txt), and a folder and the shapes prompts are
+built from, out of Symbols Nerd Font, under [MIT](assets/fonts/NerdFonts-LICENSE.txt).
 
 Most pronunciations of the words of the day are from two dictionaries under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), changed only in notation: the
