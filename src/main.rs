@@ -30,7 +30,7 @@ use config::{Config, Launch, Theme};
 #[cfg(target_os = "macos")]
 use mac::Clipboard;
 use render::Renderer;
-use restore::Saver;
+use restore::{Closed, Saver};
 use session::{Notice, Session, Spawn};
 use tab::{Action, Tab};
 
@@ -59,6 +59,8 @@ struct App {
     /// No DIR and no --launch: reopen what was open before.
     plain_start: bool,
     saver: Saver,
+    /// Tabs closed by hand, for Cmd+Shift+T.
+    closed: Closed,
     /// A window was destroyed under us, which is how Cmd+Q ends: stop saving, keep the file.
     quitting: bool,
     /// Windows in the order they were opened, so what is saved does not shuffle.
@@ -200,6 +202,14 @@ impl App {
                 self.open(event_loop, Open { beside: Some(id), dir, ..Default::default() });
                 self.save_session();
             },
+            Action::Reopen => match self.closed.pop() {
+                Some(closed) => {
+                    let dir = closed.dir.as_deref().map(config::expand_home).filter(|d| d.is_dir());
+                    self.open(event_loop, Open { beside: Some(id), dir, title: closed.title, ..Default::default() });
+                    self.save_session();
+                },
+                None => tab.notice("No closed tab to reopen."),
+            },
             Action::NewWindow => {
                 let dir = tab.directory();
                 let position = tab.window.outer_position().ok();
@@ -275,7 +285,10 @@ impl App {
     }
 
     fn close(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
-        self.tabs.remove(&id);
+        // Cmd+W, the close button and `exit` come here; shells ending because the app quits do not count.
+        if let Some(tab) = self.tabs.remove(&id).filter(|_| !self.quitting) {
+            self.closed.push(tab.saved());
+        }
         self.order.retain(|w| *w != id);
         // Closing the last one is how you say you are done: nothing is saved then.
         self.save_session();
@@ -507,6 +520,7 @@ fn main() {
         start_launch,
         plain_start,
         saver: Saver::new(config_restore),
+        closed: Closed::default(),
         quitting: false,
         order: Vec::new(),
         renderer: None,

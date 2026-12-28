@@ -55,6 +55,26 @@ impl Saver {
     }
 }
 
+/// The last few tabs that were closed, for Cmd+Shift+T. Kept in memory only.
+#[derive(Default)]
+pub struct Closed(Vec<LaunchTab>);
+
+impl Closed {
+    const KEEP: usize = 10;
+
+    pub fn push(&mut self, tab: LaunchTab) {
+        if self.0.len() == Self::KEEP {
+            self.0.remove(0);
+        }
+        self.0.push(tab);
+    }
+
+    /// The tab closed last.
+    pub fn pop(&mut self) -> Option<LaunchTab> {
+        self.0.pop()
+    }
+}
+
 fn take_lock(dir: &std::path::Path) -> Option<File> {
     std::fs::create_dir_all(dir).ok()?;
     let file = File::options().create(true).append(true).open(dir.join("session.lock")).ok()?;
@@ -170,6 +190,18 @@ mod tests {
         assert!(!path.exists() && saver.load().is_none());
         assert!(!std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".tmp")));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_last_ten_closed_tabs_come_back_newest_first() {
+        let mut closed = Closed::default();
+        assert!(closed.pop().is_none());
+        for i in 0..12 {
+            closed.push(tab(Some(&format!("t{i}")), Some("/tmp")));
+        }
+        let titles: Vec<_> = std::iter::from_fn(|| closed.pop()).map(|t| t.title.unwrap()).collect();
+        assert_eq!(titles.len(), 10);
+        assert_eq!((titles[0].as_str(), titles[9].as_str()), ("t11", "t2"));
     }
 
     #[test]

@@ -31,6 +31,7 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// Things a tab cannot do by itself.
 pub enum Action {
     NewTab,
+    Reopen,
     NewWindow,
     Close,
     Launch(String),
@@ -402,6 +403,7 @@ impl Tab {
                 _ => self.input(b"\x15".to_vec()),
             },
             Key::Character(c) => match c.to_lowercase().as_str() {
+                "t" if shift => return Some(Action::Reopen),
                 "t" => return Some(Action::NewTab),
                 "n" => return Some(Action::NewWindow),
                 "w" => return Some(Action::Close),
