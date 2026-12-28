@@ -85,10 +85,7 @@ impl App {
                 log::error!("could not open a window: {e}");
                 match self.tabs.values_mut().next() {
                     Some(tab) => tab.notice(format!("Could not open a window: {e}")),
-                    None => {
-                        eprintln!("kubbur: {e}");
-                        event_loop.exit();
-                    },
+                    None => event_loop.exit(),
                 }
                 None
             },
@@ -534,7 +531,9 @@ impl log::Log for StderrLog {
 
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
-            eprintln!("kubbur: {}: {}", record.target(), record.args());
+            // Our own modules already say kubbur.
+            let by = if record.target().starts_with("kubbur") { "" } else { "kubbur: " };
+            eprintln!("{by}{}: {}", record.target(), record.args());
         }
     }
 
