@@ -19,6 +19,7 @@ To try it without installing: `cargo run --release`.
 | Cmd+T / Cmd+N / Cmd+W | new tab / new window / close |
 | Cmd+1…9, Ctrl+Tab, Cmd+Opt+←/→ | switch tab |
 | drag a tab | reorder, pull out into a window, drop into another |
+| Shift+PageUp / PageDown, Cmd+Home / End | scroll a screen, or to the top or bottom (not in full-screen programs) |
 | Cmd+↑ / Cmd+↓, or click | select a block |
 | Cmd+C | copy the selected text, or the selected block's output |
 | Cmd+Shift+C | copy the selected block's command |

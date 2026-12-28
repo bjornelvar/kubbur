@@ -330,6 +330,12 @@ impl Tab {
         if event.state != ElementState::Pressed {
             return None;
         }
+        let alt_screen = self.session.state.lock().alt_screen();
+        if let Some(scroll) = scroll_key(&event.logical_key, self.mods, alt_screen) {
+            self.session.state.lock().term.scroll_display(scroll);
+            self.redraw();
+            return None;
+        }
         if self.mods.super_key() {
             return self.shortcut(&event.logical_key, config, gpu);
         }
@@ -1243,6 +1249,21 @@ fn button_code(button: MouseButton) -> u8 {
     }
 }
 
+/// Keys that scroll the view: Shift+PageUp/PageDown a screen, Cmd+Home/End to the ends.
+/// The alternate screen has no scrollback, so there they are left to the program (or to nothing).
+fn scroll_key(key: &Key, mods: ModifiersState, alt_screen: bool) -> Option<Scroll> {
+    if alt_screen {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::PageUp) if mods == ModifiersState::SHIFT => Some(Scroll::PageUp),
+        Key::Named(NamedKey::PageDown) if mods == ModifiersState::SHIFT => Some(Scroll::PageDown),
+        Key::Named(NamedKey::Home) if mods == ModifiersState::SUPER => Some(Scroll::Top),
+        Key::Named(NamedKey::End) if mods == ModifiersState::SUPER => Some(Scroll::Bottom),
+        _ => None,
+    }
+}
+
 /// What Cmd+Enter types: the command as a paste, nothing if there is no prompt to put it on,
 /// or why it was not put there.
 fn prompt_input(command: Option<&str>, at_prompt: bool, alt: bool, mode: TermMode) -> Result<Option<Vec<u8>>, &'static str> {
@@ -1413,6 +1434,21 @@ mod tests {
         assert_eq!(input(None, true, false, paste), Ok(None));
         assert_eq!(input(Some("ls"), false, false, paste), Ok(None));
         assert_eq!(input(Some("ls"), true, true, paste), Ok(None));
+    }
+
+    #[test]
+    fn scrolling_keys() {
+        let key = |named, mods, alt| scroll_key(&Key::Named(named), mods, alt);
+        let (shift, cmd) = (ModifiersState::SHIFT, ModifiersState::SUPER);
+        assert!(matches!(key(NamedKey::PageUp, shift, false), Some(Scroll::PageUp)));
+        assert!(matches!(key(NamedKey::PageDown, shift, false), Some(Scroll::PageDown)));
+        assert!(matches!(key(NamedKey::Home, cmd, false), Some(Scroll::Top)));
+        assert!(matches!(key(NamedKey::End, cmd, false), Some(Scroll::Bottom)));
+        // Plain PageUp is for the program, and so is everything in the alternate screen.
+        assert!(key(NamedKey::PageUp, ModifiersState::empty(), false).is_none());
+        assert!(key(NamedKey::Home, shift, false).is_none());
+        assert!(key(NamedKey::PageUp, shift, true).is_none());
+        assert!(key(NamedKey::End, cmd, true).is_none());
     }
 
     #[test]
