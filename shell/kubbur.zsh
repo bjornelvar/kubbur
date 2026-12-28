@@ -128,9 +128,15 @@ _kubbur_redraw() {
 _kubbur_accept() {
   emulate -L zsh -o no_xtrace
   if [[ -n "$_kubbur_ghost" ]] && (( CURSOR == $#BUFFER )); then
-    local ghost="$_kubbur_ghost"
+    local ghost="$_kubbur_ghost" old=$#BUFFER
     _kubbur_clear_ghost
     BUFFER+="$ghost"
+    CURSOR=$old
+    # One word: let zsh move over it with your WORDCHARS, then leave the rest as ghost.
+    if [[ $WIDGET == *word ]]; then
+      zle .forward-word
+      BUFFER="$BUFFER[1,CURSOR]"
+    fi
     CURSOR=$#BUFFER
   else
     zle ".${WIDGET#_kubbur-}"
@@ -198,7 +204,7 @@ _kubbur_setup() {
     add-zle-hook-widget line-pre-redraw _kubbur_redraw
     add-zle-hook-widget line-finish _kubbur_clear_ghost
     local widget key
-    for widget in forward-char end-of-line; do
+    for widget in forward-char end-of-line forward-word; do
       zle -N "_kubbur-$widget" _kubbur_accept
       for key in "${(@f)$(bindkey -M main | command grep -E " (vi-)?$widget\$")}"; do
         [[ "$key" == '"'* ]] && bindkey "${(Q)${key% *}}" "_kubbur-$widget"

@@ -187,6 +187,38 @@ fn a_pasted_command_waits_on_the_prompt() {
 }
 
 #[test]
+fn option_right_takes_one_word_of_the_suggestion() {
+    let shell = Shell::start("words", "", "echo rsync -av host:b\nls /usr/local/bin\n", &[]);
+    shell.wait_prompt(0);
+    // Option+Right as Kubbur sends it. Each word is taken up to the next one.
+    shell.session.write("echo rs");
+    shell.wait("suggestion", |s| screen(s).contains("% echo rsync -av host:b"));
+    shell.session.write("\x1bf");
+    // Typed one at a time: the suggestion is drawn again between keys, not while more are waiting.
+    std::thread::sleep(Duration::from_millis(300));
+    shell.session.write("\x1bf");
+    // The rest is still only a suggestion, so it is not run.
+    shell.wait("second word", |s| screen(s).contains("% echo rsync -av host:b"));
+    shell.run("", 1);
+    assert_eq!(command(&shell, 0).0, "echo rsync -av ");
+    // Without a suggestion it is the usual word movement.
+    shell.session.write("x y\x01\x1bfZ");
+    shell.run("", 2);
+    assert_eq!(command(&shell, 1).0, "x Zy");
+}
+
+#[test]
+fn a_word_of_the_suggestion_follows_your_wordchars() {
+    let shell = Shell::start("wordchars", "WORDCHARS=", "ls /usr/local/bin\n", &[]);
+    shell.wait_prompt(0);
+    shell.session.write("ls /u");
+    shell.wait("suggestion", |s| screen(s).contains("% ls /usr/local/bin"));
+    shell.session.write("\x1bf");
+    shell.run("", 1);
+    assert_eq!(command(&shell, 0).0, "ls /usr/");
+}
+
+#[test]
 fn full_screen_programs_leave_blocks_intact() {
     let shell = Shell::start("alt", "", "", &[]);
     shell.wait_prompt(0);

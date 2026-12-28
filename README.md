@@ -25,6 +25,7 @@ To try it without installing: `cargo run --release`.
 | Cmd+Shift+C | copy the selected block's command |
 | Cmd+Enter | put the selected block's command on the prompt (never runs it) |
 | → or End | accept the grey history suggestion |
+| Option+→ | accept one word of it (as zsh's forward-word, so your `WORDCHARS` count) |
 | Cmd+F | search; Enter or Cmd+G for the next match up, Shift for down, Esc closes |
 | Cmd+I | ask "how do I…" |
 | Cmd+P | open a launch config |
