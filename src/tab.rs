@@ -15,7 +15,7 @@ use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb as VteRg
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::Window;
+use winit::window::{CursorIcon, Window};
 
 use crate::ask;
 use crate::blocks::{self, Block};
@@ -107,6 +107,8 @@ pub struct Tab {
     asks: u64,
     selected: Option<u64>,
     sticky: Option<u64>,
+    /// The link under the mouse while Cmd is held.
+    hover: Option<String>,
     preedit: String,
     focused: bool,
     occluded: bool,
@@ -158,6 +160,7 @@ impl Tab {
             asks: 0,
             selected: None,
             sticky: None,
+            hover: None,
             preedit: String::new(),
             focused: false,
             occluded: false,
@@ -775,8 +778,19 @@ impl Tab {
         true
     }
 
+    /// Shows where a click would go: the text of a link need not say.
+    pub fn update_hover(&mut self) {
+        let link = if self.mods.super_key() { self.link() } else { None };
+        if link != self.hover {
+            self.window.set_cursor(if link.is_some() { CursorIcon::Pointer } else { CursorIcon::Default });
+            self.hover = link;
+            self.redraw();
+        }
+    }
+
     pub fn mouse_moved(&mut self, position: PhysicalPosition<f64>) {
         self.mouse.position = position;
+        self.update_hover();
         if self.mouse.selecting {
             let mut state = self.session.state.lock();
             let height = self.window.inner_size().height as f64;
@@ -900,7 +914,8 @@ impl Tab {
         }
     }
 
-    fn open_link(&self) {
+    /// The web address under the mouse.
+    fn link(&self) -> Option<String> {
         let state = self.session.state.lock();
         let term = &state.term;
         let (point, _) = self.mouse_point(term.grid().display_offset());
@@ -909,7 +924,7 @@ impl Tab {
             .hyperlink()
             .map(|h| h.uri().to_string())
             .filter(|uri| uri.starts_with("https://") || uri.starts_with("http://"));
-        let url = explicit.or_else(|| {
+        explicit.or_else(|| {
             let last = term.last_column();
             let wraps = |l: Line| term.grid()[l][last].flags.contains(Flags::WRAPLINE);
             let (mut first, mut end) = (point.line, point.line);
@@ -924,8 +939,11 @@ impl Tab {
                 .map(|p| term.grid()[p].c)
                 .collect();
             url_at(&text, (point.line - first).0 as usize * self.size.columns + point.column.0)
-        });
-        if let Some(url) = url {
+        })
+    }
+
+    fn open_link(&self) {
+        if let Some(url) = self.link() {
             let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
             if let Ok(mut child) = std::process::Command::new(opener).arg(url).spawn() {
                 std::thread::spawn(move || child.wait());
@@ -1206,8 +1224,10 @@ impl Tab {
     }
 
     fn draw_overlay(&self, gpu: &mut Renderer, theme: &Theme, frame: &mut Frame) {
-        let Some(overlay) = &self.overlay else { return };
         let columns = self.size.columns;
+        // Two lines of a link are plenty to see where it goes.
+        let hover = self.hover.as_ref().map(|link| Overlay::Notice(link.chars().take(2 * columns).collect()));
+        let Some(overlay) = self.overlay.as_ref().or(hover.as_ref()) else { return };
         let dim = mix(theme.foreground, theme.background, 0.45);
         // Each line is a list of coloured pieces; the caret follows the first line's last piece.
         let mut lines: Vec<Vec<(String, Rgb)>> = Vec::new();

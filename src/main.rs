@@ -481,6 +481,7 @@ impl ApplicationHandler<UserEvent> for App {
                     mods.lalt_state() == ModifiersKeyState::Pressed,
                     mods.ralt_state() == ModifiersKeyState::Pressed,
                 );
+                tab.update_hover();
             },
             WindowEvent::Ime(Ime::Commit(text)) => tab.ime_commit(&text),
             WindowEvent::Ime(Ime::Preedit(text, _)) => tab.ime_preedit(text),

@@ -41,7 +41,7 @@ build and goes up with every commit. `echo $TERM_PROGRAM_VERSION` in a tab adds 
 | Cmd+P | open a launch config, or a tab running `ssh HOST` for a host in `~/.ssh/config` |
 | Cmd+K | clear |
 | Cmd+plus / minus / 0 | text size |
-| Cmd+click | open a link |
+| Cmd+click | open a link (holding Cmd over it shows where it goes) |
 
 Failed commands get a red edge and their exit code; anything over a second shows
 how long it took. When you scroll into long output its command stays pinned at
