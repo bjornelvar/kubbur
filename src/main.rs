@@ -335,6 +335,7 @@ impl App {
             self.closed.push(tab.saved());
         }
         self.order.retain(|w| *w != id);
+        self.guard_typing();
         // Closing the last one is how you say you are done: nothing is saved then. A shell that
         // could not run (a typo in .zshrc or the config) says nothing about what you want back.
         if !failed {
@@ -343,6 +344,12 @@ impl App {
         if self.tabs.is_empty() {
             event_loop.exit();
         }
+    }
+
+    /// Keeps other programs from reading the keyboard while a password is typed into the tab in use.
+    fn guard_typing(&self) {
+        #[cfg(target_os = "macos")]
+        mac::secure_input(self.tabs.values().any(Tab::hides_typing));
     }
 
     /// Writes the open windows and tabs if they differ from what the file has. Called when
@@ -426,6 +433,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(tab) = self.tabs.get_mut(&id) {
                     tab.session_changed();
                 }
+                self.guard_typing();
             },
             UserEvent::Session(id, Notice::Finished(note)) => {
                 if self.tabs.get_mut(&id).is_some_and(|tab| tab.finished(&note)) {
@@ -465,6 +473,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(action) = tab.key(&event, &self.config, gpu) {
                     self.act(event_loop, id, action);
                 }
+                self.guard_typing();
             },
             WindowEvent::ModifiersChanged(mods) => {
                 tab.mods = mods.state();
@@ -485,6 +494,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Occluded(occluded) => tab.set_occluded(occluded),
             WindowEvent::Focused(focused) => {
                 tab.set_focused(focused);
+                self.guard_typing();
                 if focused {
                     self.reload_config(id);
                     // Tabs dragged to another window or reordered show up as focus changes.

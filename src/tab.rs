@@ -232,6 +232,12 @@ impl Tab {
         self.redraw();
     }
 
+    /// A password is being typed here.
+    #[cfg(target_os = "macos")]
+    pub fn hides_typing(&self) -> bool {
+        self.focused && self.session.hides_typing()
+    }
+
     pub fn set_occluded(&mut self, occluded: bool) {
         self.occluded = occluded;
         self.redraw();

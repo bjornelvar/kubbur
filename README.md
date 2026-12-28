@@ -54,6 +54,10 @@ notification with the program and how it went, never its arguments. Notification
 (`bundle.sh --install`); under `cargo run` the Dock icon bounces instead.
 Ending an ssh session itself is not announced, but commands inside it are.
 
+While a program on this Mac asks for a password (`sudo`, `ssh`), Kubbur turns on macOS's secure
+keyboard entry, so no other app can read what you type. It goes off when you are done or look
+elsewhere. A `sudo` at the far end of ssh cannot be noticed from here.
+
 ## Ask
 
 Cmd+I takes one question and returns one command. Enter puts it on your prompt;

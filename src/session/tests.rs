@@ -650,6 +650,20 @@ fn queries_that_are_never_read_cannot_fill_memory() {
 }
 
 #[test]
+fn a_password_prompt_is_noticed() {
+    let shell = Shell::start("password", "", "", &[]);
+    shell.wait_prompt(0);
+    assert!(!shell.session.hides_typing(), "the line editor is not a password prompt");
+    shell.session.write("sh -c 'stty -echo; printf Password:; read x; stty echo; echo; echo shown; read y'\r");
+    shell.wait("the question", |s| screen(s).contains("\nPassword:"));
+    assert!(shell.session.hides_typing());
+    shell.session.write("secret\r");
+    shell.wait("the answer", |s| screen(s).contains("\nshown"));
+    assert!(!shell.session.hides_typing(), "an ordinary question is not one");
+    shell.session.write("\r");
+}
+
+#[test]
 fn events_the_window_has_no_time_for_cannot_fill_memory() {
     let (writer, _sent) = std::sync::mpsc::channel();
     let kept = Arc::new(Mutex::new(Vec::new()));

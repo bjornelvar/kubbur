@@ -128,6 +128,23 @@ impl Clipboard {
     }
 }
 
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn EnableSecureEventInput() -> i32;
+    fn DisableSecureEventInput() -> i32;
+}
+
+/// While on, no other program can read what is typed. It holds for the whole system and gets in the
+/// way of other apps' shortcuts, so only for as long as needed. macOS counts the calls: one of each.
+pub fn secure_input(on: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ON: AtomicBool = AtomicBool::new(false);
+    if ON.swap(on, Ordering::Relaxed) != on {
+        // SAFETY: neither takes anything, and they are called in pairs.
+        unsafe { if on { EnableSecureEventInput() } else { DisableSecureEventInput() } };
+    }
+}
+
 // Nothing else references the framework, and the classes below are looked up by name.
 #[link(name = "UserNotifications", kind = "framework")]
 unsafe extern "C" {}
