@@ -12,11 +12,13 @@ use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{self, Term, TermMode};
 use alacritty_terminal::tty::{self, Pty};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor};
 
 use crate::blocks::{self, Blocks};
 use crate::config::{self, Config};
@@ -139,6 +141,18 @@ impl State {
         }
     }
 
+    pub fn resize(&mut self, size: Size) {
+        self.changes += 1;
+        self.term.resize(size);
+        self.tidy_all();
+    }
+
+    /// Throws the scrollback away. Goes through the emulator's own clear, so a selection
+    /// made in what is gone goes too; copying it would index lines that no longer exist.
+    pub fn clear_history(&mut self) {
+        self.term.clear_screen(ClearMode::Saved);
+    }
+
     /// Forget what the shell's next "clear screen" pushes into scrollback.
     pub fn drop_history_on_clear(&mut self) {
         self.drop_history = true;
@@ -152,9 +166,51 @@ impl State {
             Segment::Mark(mark) => self.mark(mark),
         });
         self.scanner = scanner;
+        self.settle();
         if self.drop_history && self.term.grid().history_size() > 0 {
-            self.term.grid_mut().clear_history();
+            self.clear_history();
             self.drop_history = false;
+        }
+    }
+
+    /// Puts right what alacritty_terminal leaves behind that would crash drawing. Scrolling part of
+    /// the screen (delete line below the top) moves the view of a user who has scrolled back, yet
+    /// adds nothing to the history: the view then points past it.
+    fn settle(&mut self) {
+        let grid = self.term.grid();
+        if grid.display_offset() > grid.history_size() {
+            self.term.scroll_display(Scroll::Delta(0));
+        }
+        self.tidy(self.term.screen_lines());
+    }
+
+    /// alacritty_terminal can leave the second half of a wide character alone in column 0
+    /// (delete character there), and then steps back from it without checking: the cursor,
+    /// selecting and copying all panic, which aborts every tab. Nothing draws the half, so
+    /// blank it. Only the screen is looked at after each read; this does the scrollback too,
+    /// for when the user picks text. Copying also reads the line before the last one it copies
+    /// when a wide character did not fit at that line's end, and the oldest line has none:
+    /// its marker is blanked as well.
+    pub fn tidy_all(&mut self) {
+        self.tidy(self.term.screen_lines() + self.term.history_size());
+        let (top, last) = (self.term.topmost_line(), self.term.last_column());
+        let cell = &mut self.term.grid_mut()[top][last];
+        if cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+            cell.flags.remove(Flags::LEADING_WIDE_CHAR_SPACER);
+            cell.c = ' ';
+        }
+    }
+
+    /// The last `rows` rows, counting from the bottom of the screen.
+    fn tidy(&mut self, rows: usize) {
+        let grid = self.term.grid_mut();
+        let bottom = grid.screen_lines() as i32 - 1;
+        for line in (bottom + 1 - rows as i32)..=bottom {
+            let cell = &mut grid[Line(line)][Column(0)];
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                cell.flags.remove(Flags::WIDE_CHAR_SPACER);
+                cell.c = ' ';
+            }
         }
     }
 
@@ -172,6 +228,7 @@ impl State {
     /// Shows what a synchronized update is still holding back.
     fn expire_sync(&mut self) {
         self.parser.stop_sync(&mut self.term);
+        self.settle();
         self.changes += 1;
     }
 
@@ -314,10 +371,7 @@ impl Session {
     }
 
     pub fn resize(&mut self, size: Size, cell: (u16, u16)) {
-        let mut state = self.state.lock();
-        state.changes += 1;
-        state.term.resize(size);
-        drop(state);
+        self.state.lock().resize(size);
         if let Some(pty) = &mut self.pty {
             pty.on_resize(window_size(size, cell));
         }
@@ -515,5 +569,7 @@ fn unpack_integration() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+#[cfg(test)]
+pub(crate) mod fuzz;
 #[cfg(test)]
 mod tests;

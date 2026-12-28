@@ -13,7 +13,7 @@ family = "Menlo"
 size = 13.0
 
 [window]
-columns = 110
+columns = 110             # columns and rows: 1000 at most
 rows = 32
 padding = 10
 

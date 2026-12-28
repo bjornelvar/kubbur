@@ -461,7 +461,7 @@ impl Tab {
     fn clear(&mut self) {
         let clear_screen = {
             let mut state = self.session.state.lock();
-            state.term.grid_mut().clear_history();
+            state.clear_history();
             state.changes += 1;
             state.blocks.at_prompt() || state.blocks.last().is_none()
         };
@@ -476,7 +476,8 @@ impl Tab {
     }
 
     fn copy(&mut self, command: bool) -> Option<String> {
-        let state = self.session.state.lock();
+        let mut state = self.session.state.lock();
+        state.tidy_all();
         if let Some(text) = state.term.selection_to_string().filter(|t| !t.is_empty()) {
             return Some(text);
         }
@@ -833,6 +834,7 @@ impl Tab {
                 2 => SelectionType::Semantic,
                 _ => SelectionType::Lines,
             };
+            state.tidy_all();
             state.term.selection = Some(Selection::new(kind, point, side));
         } else if !std::mem::take(&mut self.mouse.selecting) {
             return;

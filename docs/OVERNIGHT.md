@@ -65,10 +65,10 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 7. Features: done, see below. Maybe later: Option+click moves the cursor on the prompt line;
    a light/dark theme pair.
 
-8. **Reliability**: real ssh logins again since the scripts changed (/tmp/sshd.sh); soak test
-   (hundreds of tabs opened and closed: memory, threads, file descriptors, processes); random
-   bytes into the scanner and terminal; fix what turns up.
-9. Then maybe: Option+click moves the cursor on the prompt line; follow the system's light/dark.
+8. **Reliability**: ssh, soak and random terminal input are done, see below. Left: random keys,
+   clicks and resizes on the real window; an independent review of the Metal code.
+9. To decide, not built: clicking in the prompt line moves the cursor (about 70 lines,
+   needs a zsh widget, since plain arrow keys would accept a suggestion); follow light/dark.
 
 ## Done
 
@@ -104,6 +104,12 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 - Final review fixes: a start with DIR or --launch, or a shell that dies at once, no longer
   touches the saved tabs; notifications show program and subcommand only; other shortcuts
   take back "close again".
+- Reliability: five crashes fixed, each of which would have closed every tab (four from
+  alacritty_terminal: half a wide character in column 0, delete line while scrolled back, a
+  selection in cleared scrollback, copying the oldest line; one a huge window size in the config).
+  Random input runs as a one-second test, src/session/fuzz.rs; KUBBUR_FUZZ_SEEDS for longer.
+  500 tabs opened and closed, 25,000 blocks, search open under a flood: nothing grows.
+  Real ssh with bash, zsh, fish and tcsh: no defects.
 
 ## Tried and dropped
 

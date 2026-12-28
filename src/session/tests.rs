@@ -3,7 +3,8 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use alacritty_terminal::index::Line;
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 
 use super::*;
 use crate::blocks::{block_at, output_text, range};
@@ -595,4 +596,136 @@ fn queries_that_are_never_read_cannot_fill_memory() {
         })
         .sum();
     assert!(queued < 1 << 20, "{queued} bytes of replies queued");
+}
+
+// alacritty_terminal 0.26 leaves the second half of a wide character alone in column 0 after
+// "delete character" there, then steps back from it with an unchecked subtraction: a panic,
+// which aborts every tab.
+#[test]
+fn half_a_wide_character_in_column_0_cannot_crash_the_cursor() {
+    let (mut state, _sent) = bare_state();
+    state.advance("漢\x1b[1G\x1b[P".as_bytes());
+    assert_eq!(state.term.renderable_content().cursor.point.column.0, 0);
+}
+
+#[test]
+fn half_a_wide_character_in_column_0_cannot_crash_copying() {
+    let (mut state, _sent) = bare_state();
+    // All in one read, so the row is in the scrollback before anyone could look at the screen.
+    let mut output = "\x1b]133;A;kubbur=local\x07$ \x1b]133;C\x07\r\n漢\x1b[1G\x1b[P\r\nout\r\n".to_string();
+    output.push_str(&"more\r\n".repeat(30));
+    state.advance(output.as_bytes());
+    assert!(state.term.grid().history_size() > 0);
+    // What copying and selecting do first.
+    state.tidy_all();
+    let text = blocks::output_text(&state.term, 0).unwrap();
+    assert!(text.contains("more"));
+    let mut selection = Selection::new(SelectionType::Semantic, Point::new(state.term.topmost_line(), Column(0)), Side::Left);
+    selection.update(Point::new(Line(0), Column(3)), Side::Right);
+    state.term.selection = Some(selection);
+    assert!(state.term.selection_to_string().is_some());
+}
+
+// Deleting a line below the top of the screen scrolls only part of it, which adds nothing to
+// the history, yet alacritty_terminal moves the view of a user who scrolled back along with it.
+// The view then points past the history and drawing panics.
+#[test]
+fn scrolling_part_of_the_screen_cannot_leave_the_view_past_the_history() {
+    let (mut state, _sent) = bare_state();
+    state.advance("line\r\n".repeat(30).as_bytes());
+    state.term.scroll_display(alacritty_terminal::grid::Scroll::Top);
+    let history = state.term.grid().history_size();
+    assert_eq!(state.term.grid().display_offset(), history);
+    state.advance(b"\x1b[2;1H\x1b[3M");
+    assert!(state.term.grid().display_offset() <= history);
+    let offset = state.term.grid().display_offset() as i32;
+    let _ = crate::blocks::row_tag(&state.term, Line(-offset));
+}
+
+// Cmd+K and the shell's own clear throw the scrollback away; a selection made in it must go
+// with it, or copying it indexes lines that no longer exist.
+#[test]
+fn a_selection_in_cleared_history_is_dropped_with_it() {
+    let (mut state, _sent) = bare_state();
+    state.advance("line\r\n".repeat(40).as_bytes());
+    let top = Point::new(state.term.topmost_line(), Column(0));
+    let mut selection = Selection::new(SelectionType::Simple, top, Side::Left);
+    selection.update(Point::new(Line(2), Column(3)), Side::Right);
+    state.term.selection = Some(selection);
+    assert!(state.term.selection_to_string().is_some());
+    state.drop_history_on_clear();
+    state.advance(b"x");
+    assert_eq!(state.term.grid().history_size(), 0);
+    assert_eq!(state.term.selection_to_string(), None);
+}
+
+fn count(dir: &str) -> usize {
+    std::fs::read_dir(dir).map_or(0, |d| d.count())
+}
+
+// Opening and closing tabs over and over must not leave threads or descriptors behind.
+#[test]
+fn closed_sessions_leave_no_threads_or_descriptors() {
+    const CHILD: &str = "KUBBUR_LEAK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // Counted in a process of its own: the other tests start sessions at the same time.
+        let name = format!("{}::closed_sessions_leave_no_threads_or_descriptors", module_path!().trim_start_matches("kubbur::"));
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&name, "--exact", "--test-threads=1", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("sessions: threads"), "{text}");
+        println!("{}", text.lines().find(|l| l.contains("sessions: threads")).unwrap());
+        return;
+    }
+    let mut config = Config::default();
+    config.shell.integration = false;
+    config.shell.program = "/bin/sh".into();
+    let open_and_close = |wait: bool| {
+        let spawn = Spawn { size: SIZE, cell: (8, 16), dir: None, run: Vec::new() };
+        let session = Session::spawn(&config, spawn, |_| {}).unwrap();
+        session.write("echo hi\r");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while wait && !screen(&session.state.lock()).contains("hi\n") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let threads = count("/proc/self/task");
+    for i in 0..5 {
+        open_and_close(i % 2 == 0);
+    }
+    let settle = |threads: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while count("/proc/self/task") > threads && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    settle(threads);
+    let fds = count("/proc/self/fd");
+    let n = std::env::var("KUBBUR_LEAK_SESSIONS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    for i in 0..n {
+        open_and_close(i % 2 == 0);
+    }
+    settle(threads);
+    let (threads_after, fds_after) = (count("/proc/self/task"), count("/proc/self/fd"));
+    println!("{n} sessions: threads {threads} -> {threads_after}, descriptors {fds} -> {fds_after}");
+    assert!(threads_after <= threads, "threads {threads} -> {threads_after}");
+    assert!(fds_after <= fds, "descriptors {fds} -> {fds_after}");
+}
+
+// Copying text that ends on the oldest line of the scrollback, when a wide character did not
+// fit at the end of that line, makes alacritty_terminal look at the line before it.
+#[test]
+fn copying_the_oldest_line_cannot_look_before_it() {
+    let (writer, _sent) = std::sync::mpsc::channel();
+    let listener = Listener { writer, replies: Arc::new(AtomicUsize::new(0)), notify: Arc::new(|_| {}) };
+    let mut state = State::new(Size { columns: 4, rows: 3 }, 100, listener, Vec::new());
+    state.advance("abc漢x".as_bytes());
+    let mut selection = Selection::new(SelectionType::Simple, Point::new(Line(0), Column(0)), Side::Left);
+    selection.update(Point::new(Line(0), Column(3)), Side::Right);
+    state.term.selection = Some(selection);
+    state.tidy_all();
+    assert_eq!(state.term.selection_to_string().unwrap().trim_end(), "abc");
 }
