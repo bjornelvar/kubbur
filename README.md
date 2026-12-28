@@ -134,6 +134,8 @@ folder, which is deleted once the shell has read it, and starts your login shell
 - Only interactive logins are touched, not `ssh HOST command`, tunnels, git or scp.
 - `ssh -G` is run first to see what kind of login it is, so a `Match exec` command in
   your ssh config runs one extra time.
+- An `ssh` alias or function of your own is left alone, and then there are no blocks. In a function, call
+  `_kubbur_ssh "$@"` instead of `command ssh "$@"` when it exists (`(( $+functions[_kubbur_ssh] ))`).
 - Devices that are not Unix machines (routers, switches) may reject the command. Use
   `command ssh HOST` for those, or set `ssh = false` under `[shell]`.
 - Not covered: a second `ssh` from the remote machine, `sudo -i`, `docker exec`, and
