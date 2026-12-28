@@ -171,6 +171,22 @@ fn history_is_suggested_and_accepted() {
 }
 
 #[test]
+fn a_pasted_command_waits_on_the_prompt() {
+    let shell = Shell::start("paste", "", "", &[]);
+    shell.wait_prompt(0);
+    shell.session.write("echo kept; ");
+    let mode = *shell.session.state.lock().term.mode();
+    assert!(mode.contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE));
+    shell.session.write(crate::keys::paste("echo one\necho two", mode));
+    shell.wait("pasted text", |s| screen(s).contains("echo two"));
+    // Typed text stays, the paste is not run, and the next line takes it all.
+    assert!(screen(&shell.session.state.lock()).contains("echo kept; echo one"));
+    assert!(shell.session.state.lock().blocks.at_prompt());
+    shell.run("", 1);
+    assert_eq!(output_text(&shell.session.state.lock().term, 0).unwrap(), "kept\none\ntwo");
+}
+
+#[test]
 fn full_screen_programs_leave_blocks_intact() {
     let shell = Shell::start("alt", "", "", &[]);
     shell.wait_prompt(0);

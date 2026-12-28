@@ -377,6 +377,7 @@ impl Tab {
         match key {
             Key::Named(NamedKey::ArrowUp) => self.select_neighbour(true),
             Key::Named(NamedKey::ArrowDown) => self.select_neighbour(false),
+            Key::Named(NamedKey::Enter) if self.overlay.is_none() => self.command_to_prompt(),
             Key::Named(NamedKey::ArrowLeft) if self.mods.alt_key() => return Some(Action::CycleTab(false)),
             Key::Named(NamedKey::ArrowRight) if self.mods.alt_key() => return Some(Action::CycleTab(true)),
             // The usual macOS line-editing keys, as their readline equivalents.
@@ -509,6 +510,21 @@ impl Tab {
         }
         drop(state);
         self.redraw();
+    }
+
+    /// Cmd+Enter: put the selected block's command on the prompt, never run it.
+    fn command_to_prompt(&mut self) {
+        let Some(id) = self.selected else { return };
+        let input = {
+            let state = self.session.state.lock();
+            let command = state.blocks.get(id).and_then(|b| b.command.as_deref());
+            prompt_input(command, state.blocks.at_prompt(), state.alt_screen(), *state.term.mode())
+        };
+        match input {
+            Ok(Some(bytes)) => self.input(bytes),
+            Ok(None) => {},
+            Err(why) => self.notice(why),
+        }
     }
 
     // --- overlays ----------------------------------------------------------
@@ -1227,6 +1243,17 @@ fn button_code(button: MouseButton) -> u8 {
     }
 }
 
+/// What Cmd+Enter types: the command as a paste, nothing if there is no prompt to put it on,
+/// or why it was not put there.
+fn prompt_input(command: Option<&str>, at_prompt: bool, alt: bool, mode: TermMode) -> Result<Option<Vec<u8>>, &'static str> {
+    let Some(command) = command.filter(|c| at_prompt && !alt && !c.is_empty()) else { return Ok(None) };
+    // Without bracketed paste every line feed would run a line.
+    if !mode.contains(TermMode::BRACKETED_PASTE) && command.chars().any(char::is_control) {
+        return Err("Not put on the prompt: it has several lines and this program has no bracketed paste.");
+    }
+    Ok(Some(keys::paste(command, mode)))
+}
+
 fn program_name(block: &Block) -> String {
     let command = block.command.as_deref().unwrap_or("");
     // Skip leading VAR=value words.
@@ -1371,6 +1398,21 @@ mod tests {
         assert!(!mouse.release_swallowed(MouseButton::Left, true));
         assert!(mouse.release_swallowed(MouseButton::Left, false));
         assert!(!mouse.release_swallowed(MouseButton::Left, false));
+    }
+
+    #[test]
+    fn cmd_enter_puts_a_command_on_the_prompt() {
+        let paste = TermMode::BRACKETED_PASTE;
+        let input = |command, at_prompt, alt, mode| prompt_input(command, at_prompt, alt, mode);
+        assert_eq!(input(Some("ls -l"), true, false, paste), Ok(Some(b"\x1b[200~ls -l\x1b[201~".to_vec())));
+        assert_eq!(input(Some("ls -l"), true, false, TermMode::empty()), Ok(Some(b"ls -l".to_vec())));
+        // A multi-line command goes in as one paste, never line by line.
+        assert_eq!(input(Some("a \\\n b"), true, false, paste), Ok(Some(b"\x1b[200~a \\\n b\x1b[201~".to_vec())));
+        assert!(input(Some("a\nb"), true, false, TermMode::empty()).is_err());
+        // Nothing to do without a command, at a running command or in a full-screen program.
+        assert_eq!(input(None, true, false, paste), Ok(None));
+        assert_eq!(input(Some("ls"), false, false, paste), Ok(None));
+        assert_eq!(input(Some("ls"), true, true, paste), Ok(None));
     }
 
     #[test]
