@@ -31,7 +31,9 @@ What is left:
   commits, so commit before installing; a `+` means uncommitted changes. Raise the version in
   Cargo.toml when there is something new to use.
 - `cargo run` has no app bundle: no notifications, and Menlo unless JetBrains Mono is installed.
-- You cannot see or drag windows: do what can be scripted, then give the user short,
+- `./scripts/look.sh` photographs the built app in every theme, `dist/look-THEME.png`: look at them after
+  a change to drawing or colours. It needs the Screen Recording permission.
+- You cannot drag windows or press keys in them: do what can be scripted, then give the user short,
   numbered steps to try, a few at a time.
 - `~/.config/kubbur/` is the user's own config and saved tabs. Use another `XDG_CONFIG_HOME` for tests.
 - `scripts/check.sh` (tests three times, lint for both systems) and `scripts/shot.sh` need Docker;
