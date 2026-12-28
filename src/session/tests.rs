@@ -61,6 +61,17 @@ impl Shell {
     }
 }
 
+/// A state with no shell behind it, and what it would send to one.
+fn bare_state() -> (State, std::sync::mpsc::Receiver<Out>) {
+    let (writer, sent) = std::sync::mpsc::channel();
+    let listener = Listener { writer, replies: Arc::new(AtomicUsize::new(0)), notify: Arc::new(|_| {}) };
+    (State::new(SIZE, 100, listener, Vec::new()), sent)
+}
+
+fn line_tag(state: &State, column: usize) -> Option<u64> {
+    crate::blocks::cell_tag(&state.term.grid()[Line(0)][alacritty_terminal::index::Column(column)])
+}
+
 fn screen(state: &State) -> String {
     let term = &state.term;
     let start = alacritty_terminal::index::Point::new(term.topmost_line(), alacritty_terminal::index::Column(0));
@@ -487,4 +498,53 @@ fn ssh_command_fits_in_dropbear() {
     let command = remote_command();
     assert!(command.len() < 8500, "{} bytes", command.len());
     assert_eq!(command.matches('\'').count(), 2);
+}
+
+#[test]
+fn a_sync_that_never_ends_is_cut_off_under_constant_output() {
+    let (mut state, _sent) = bare_state();
+    let mut deadline = state.read(b"\x1b[?2026hframe", None);
+    assert!(deadline.is_some());
+    assert_eq!(screen(&state).trim_end(), "");
+    // More output arrives without select() ever going idle; the deadline passes.
+    deadline = state.read(b"more", Some(Instant::now() - Duration::from_millis(1)));
+    assert_eq!(screen(&state).trim_end(), "framemore");
+    assert!(deadline.is_none());
+}
+
+#[test]
+fn marks_keep_their_place_among_text_held_by_a_sync() {
+    let (mut state, _sent) = bare_state();
+    // The prompt mark comes while "old" is still in the sync buffer.
+    state.advance(b"\x1b[?2026hold\x1b]133;A;kubbur=local\x07new");
+    assert_eq!(screen(&state).trim_end(), "oldnew");
+    assert_eq!(line_tag(&state, 0), None);
+    assert_eq!(line_tag(&state, 2), None);
+    assert_eq!(line_tag(&state, 3), Some(0));
+}
+
+#[test]
+fn programs_cannot_forge_block_tags() {
+    let (mut state, _sent) = bare_state();
+    state.advance(b"\x1b]8;;kubbur-block:7:0\x07a\x1b]8;;\x07\x1b]8;;\x01kubbur-block:7:0\x07b");
+    assert_eq!(line_tag(&state, 0), None);
+    assert_eq!(line_tag(&state, 1), None);
+    state.advance(b"\x1b]133;A;kubbur=local\x07c");
+    assert_eq!(line_tag(&state, 2), Some(0));
+}
+
+#[test]
+fn queries_that_are_never_read_cannot_fill_memory() {
+    let (mut state, sent) = bare_state();
+    let query = "\x1b[5n".repeat(1000);
+    for _ in 0..1000 {
+        state.advance(query.as_bytes());
+    }
+    let queued: usize = sent
+        .try_iter()
+        .map(|out| match out {
+            Out::Input(bytes) | Out::Reply(bytes) => bytes.len(),
+        })
+        .sum();
+    assert!(queued < 1 << 20, "{queued} bytes of replies queued");
 }

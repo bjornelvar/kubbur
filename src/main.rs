@@ -222,12 +222,12 @@ impl App {
                 },
                 Err(e) => tab.notice(e),
             },
-            Action::Ask(request, question) => {
+            Action::Ask(request, question, cancel) => {
                 let argv = self.config.ask.command.clone();
                 let proxy = self.proxy.clone();
                 let remote = tab.session.state.lock().blocks.remote().map(String::from);
                 std::thread::spawn(move || {
-                    let answer = ask::ask(&argv, &question, remote.as_deref());
+                    let answer = ask::ask(&argv, &question, remote.as_deref(), &cancel);
                     let _ = proxy.send_event(UserEvent::Answer(id, request, answer));
                 });
             },

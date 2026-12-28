@@ -5,6 +5,9 @@
 
 use std::path::PathBuf;
 
+/// What our own integration sends of a command at most, in characters before encoding.
+const MAX_COMMAND: usize = 8000;
+
 /// A mark longer than this is not one of ours; hand it to the emulator as is.
 const MAX_LEN: usize = 64 * 1024;
 
@@ -127,7 +130,7 @@ fn parse_133(body: &[u8]) -> Option<Mark> {
         b"B" => Some(Mark::InputReady),
         b"C" => {
             let command = args.strip_prefix(b"cmdline_url=").map(unescape);
-            Some(Mark::CommandStart(command.map(|c| String::from_utf8_lossy(&c).into_owned())))
+            Some(Mark::CommandStart(command.map(|c| cut(String::from_utf8_lossy(&c).into_owned()))))
         },
         b"D" => {
             let status = args.split(|b| *b == b';').next().and_then(|s| std::str::from_utf8(s).ok()?.parse().ok());
@@ -135,6 +138,14 @@ fn parse_133(body: &[u8]) -> Option<Mark> {
         },
         _ => None,
     }
+}
+
+/// Kept for up to 20,000 blocks, so a program cannot make each one 64 KB.
+fn cut(mut command: String) -> String {
+    if let Some((end, _)) = command.char_indices().nth(MAX_COMMAND) {
+        command.truncate(end);
+    }
+    command
 }
 
 fn source(args: &[u8]) -> Source {
@@ -232,5 +243,12 @@ mod tests {
         let (data, marks) = run(&[&long, b"tail"]);
         assert!(marks.is_empty());
         assert_eq!(data.len(), long.len() + 4);
+    }
+
+    #[test]
+    fn long_commands_are_cut_at_a_character() {
+        let command = "é".repeat(MAX_COMMAND + 5);
+        let (_, marks) = run(&[format!("\x1b]133;C;cmdline_url={command}\x07").as_bytes()]);
+        assert_eq!(marks, vec![(0, Mark::CommandStart(Some("é".repeat(MAX_COMMAND))))]);
     }
 }

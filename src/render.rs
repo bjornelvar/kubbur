@@ -13,6 +13,8 @@ use winit::window::Window;
 use crate::config::{Font, Rgb};
 
 const ATLAS: u32 = 1024;
+/// The atlas doubles when a screenful does not fit, up to this or what the GPU allows.
+const MAX_ATLAS: u32 = 4096;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -49,6 +51,8 @@ struct Glyph {
     height: f32,
     uv: [f32; 4],
     colored: bool,
+    /// The font's stand-in box, not the character.
+    missing: bool,
 }
 
 /// A font at one pixel size. Windows on different displays use different ones.
@@ -105,6 +109,8 @@ pub struct Renderer {
     screen: wgpu::Buffer,
     vertices: wgpu::Buffer,
     atlas: wgpu::Texture,
+    atlas_size: u32,
+    max_atlas: u32,
     shelf: Shelf,
     atlas_full: bool,
     glyphs: HashMap<(char, FontKey, Size), Option<Glyph>>,
@@ -139,17 +145,7 @@ impl Renderer {
         let format = format.or(formats.first().copied()).ok_or("the display offers no usable format")?;
 
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-        let atlas = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("atlas"),
-            size: wgpu::Extent3d { width: ATLAS, height: ATLAS, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
+        let atlas = atlas_texture(&device, ATLAS);
         let screen = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("screen"),
             size: 16,
@@ -192,22 +188,9 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: screen.as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&atlas.create_view(&Default::default())),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&device.create_sampler(&Default::default())),
-                },
-            ],
-        });
+        let bind_group = make_bind_group(&device, &pipeline, &screen, &atlas);
 
+        let max_atlas = MAX_ATLAS.min(device.limits().max_texture_dimension_2d).max(ATLAS);
         let renderer = Self {
             instance,
             adapter,
@@ -219,6 +202,8 @@ impl Renderer {
             screen,
             vertices,
             atlas,
+            atlas_size: ATLAS,
+            max_atlas,
             shelf: Shelf { x: 0, y: 0, height: 0 },
             atlas_full: false,
             glyphs: HashMap::new(),
@@ -303,6 +288,18 @@ impl Renderer {
     #[allow(clippy::too_many_arguments)]
     /// Draw a character with its cell's top-left corner at (x, y).
     pub fn glyph(&mut self, frame: &mut Frame, m: &Metrics, x: f32, y: f32, c: char, face: Face, color: Rgb, alpha: f32) {
+        self.draw(frame, m, x, y, c, face, color, alpha, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// Draw a combining character over its base. One the font lacks is left out: the
+    /// stand-in box would cover the base character.
+    pub fn mark(&mut self, frame: &mut Frame, m: &Metrics, x: f32, y: f32, c: char, face: Face, color: Rgb, alpha: f32) {
+        self.draw(frame, m, x, y, c, face, color, alpha, true);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&mut self, frame: &mut Frame, m: &Metrics, x: f32, y: f32, c: char, face: Face, color: Rgb, alpha: f32, skip_missing: bool) {
         if c == ' ' || block_element(frame, m, x, y, c, color, alpha) {
             return;
         }
@@ -317,7 +314,7 @@ impl Renderer {
                 glyph
             },
         };
-        let Some(g) = glyph else { return };
+        let Some(g) = glyph.filter(|g| !(skip_missing && g.missing)) else { return };
         frame.quads.push(Quad {
             pos: [x + g.left, y + m.cell_height + m.descent - g.top],
             size: [g.width, g.height],
@@ -353,12 +350,13 @@ impl Renderer {
     }
 
     fn rasterize(&mut self, (character, font_key, size): (char, FontKey, Size)) -> Option<Glyph> {
-        let image = match self.rasterizer.get_glyph(GlyphKey { character, font_key, size }) {
-            Ok(image) | Err(FontError::MissingGlyph(image)) => image,
+        let (image, missing) = match self.rasterizer.get_glyph(GlyphKey { character, font_key, size }) {
+            Ok(image) => (image, false),
+            Err(FontError::MissingGlyph(image)) => (image, true),
             Err(_) => return None,
         };
         let (width, height) = (image.width.max(0) as u32, image.height.max(0) as u32);
-        if width == 0 || height == 0 || width > ATLAS || height > ATLAS {
+        if width == 0 || height == 0 || width > self.atlas_size || height > self.atlas_size {
             return None;
         }
         let Some((x, y)) = self.allocate(width, height) else {
@@ -377,7 +375,7 @@ impl Renderer {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
-        let at = |v: u32| v as f32 / ATLAS as f32;
+        let at = |v: u32| v as f32 / self.atlas_size as f32;
         Some(Glyph {
             left: image.left as f32,
             top: image.top as f32,
@@ -385,15 +383,16 @@ impl Renderer {
             height: height as f32,
             uv: [at(x), at(y), at(x + width), at(y + height)],
             colored,
+            missing,
         })
     }
 
     fn allocate(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
         let shelf = &mut self.shelf;
-        if shelf.x + width > ATLAS {
+        if shelf.x + width > self.atlas_size {
             *shelf = Shelf { x: 0, y: shelf.y + shelf.height, height: 0 };
         }
-        if shelf.y + height > ATLAS {
+        if shelf.y + height > self.atlas_size {
             return None;
         }
         let spot = (shelf.x, shelf.y);
@@ -408,11 +407,17 @@ impl Renderer {
         self.atlas_full = false;
     }
 
-    /// True when the last frame ran out of glyph space. Starts over with an empty
-    /// atlas, so building the same frame again will fit whatever is on screen.
-    pub fn recover_atlas(&mut self) -> bool {
-        let full = self.atlas_full;
+    /// True when the last frame ran out of glyph space and should be built again. Starts
+    /// over with an empty atlas, which is enough when it had filled up over time. `grow`
+    /// also doubles it, for a screen that does not fit even then.
+    pub fn recover_atlas(&mut self, grow: bool) -> bool {
+        let full = self.atlas_full && (!grow || self.atlas_size < self.max_atlas);
         if full {
+            if grow {
+                self.atlas_size = (self.atlas_size * 2).min(self.max_atlas);
+                self.atlas = atlas_texture(&self.device, self.atlas_size);
+                self.bind_group = make_bind_group(&self.device, &self.pipeline, &self.screen, &self.atlas);
+            }
             self.reset_atlas();
         }
         full
@@ -482,6 +487,43 @@ impl Renderer {
         self.queue.present(texture);
         true
     }
+}
+
+fn atlas_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("atlas"),
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+fn make_bind_group(
+    device: &wgpu::Device,
+    pipeline: &wgpu::RenderPipeline,
+    screen: &wgpu::Buffer,
+    atlas: &wgpu::Texture,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: screen.as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&atlas.create_view(&Default::default())),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&device.create_sampler(&Default::default())),
+            },
+        ],
+    })
 }
 
 fn vertex_buffer(device: &wgpu::Device, quads: usize) -> wgpu::Buffer {

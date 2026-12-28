@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -39,16 +39,35 @@ pub enum Notice {
 
 pub type NotifyFn = dyn Fn(Notice) + Send + Sync;
 
+/// Replies to the program's queries that may wait for the PTY to take them; more than
+/// this and the program is not reading, so further ones are dropped.
+const MAX_QUEUED_REPLIES: usize = 64 * 1024;
+
+/// What goes to the PTY. Replies are counted so a program that asks and never reads
+/// cannot make them pile up; what the user types or pastes is never dropped.
+pub enum Out {
+    Input(Vec<u8>),
+    Reply(Vec<u8>),
+}
+
 #[derive(Clone)]
 pub struct Listener {
-    writer: Sender<Vec<u8>>,
+    writer: Sender<Out>,
+    /// Bytes of replies sent and not yet written.
+    replies: Arc<AtomicUsize>,
     notify: Arc<NotifyFn>,
 }
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         match event {
-            Event::PtyWrite(text) => drop(self.writer.send(text.into_bytes())),
+            Event::PtyWrite(text) => {
+                // Never blocks: the reader thread is the one calling this.
+                if self.replies.load(Ordering::Relaxed) < MAX_QUEUED_REPLIES {
+                    self.replies.fetch_add(text.len(), Ordering::Relaxed);
+                    drop(self.writer.send(Out::Reply(text.into_bytes())));
+                }
+            },
             Event::Title(_)
             | Event::ResetTitle
             | Event::ClipboardStore(..)
@@ -93,7 +112,7 @@ pub struct State {
     scanner: Scanner,
     /// Launch-config commands, typed one per prompt.
     queued: VecDeque<String>,
-    writer: Sender<Vec<u8>>,
+    writer: Sender<Out>,
     drop_history: bool,
     /// Block being typed into, and how often its prompt has been drawn.
     input: (u64, u32),
@@ -139,7 +158,31 @@ impl State {
         }
     }
 
+    /// Handles bytes from the PTY and returns when a synchronized update must be cut off.
+    fn read(&mut self, bytes: &[u8], deadline: Option<Instant>) -> Option<Instant> {
+        // Constant output never lets select() go idle, so the clock is checked here too,
+        // but only while an update is pending.
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            self.expire_sync();
+        }
+        self.advance(bytes);
+        self.sync_deadline()
+    }
+
+    /// Shows what a synchronized update is still holding back.
+    fn expire_sync(&mut self) {
+        self.parser.stop_sync(&mut self.term);
+        self.changes += 1;
+    }
+
     fn mark(&mut self, mark: Mark) {
+        // A prompt or command starting ends whatever frame was being drawn, and the text
+        // before the mark must be on the grid first or the tag lands on the wrong cells.
+        // A program with a frame open across a mark (tmux around a nested shell) just gets
+        // that frame shown early.
+        if !matches!(mark, Mark::Cwd(_)) && self.sync_deadline().is_some() {
+            self.expire_sync();
+        }
         match mark {
             Mark::PromptStart(source) => {
                 self.input = (self.blocks.begin(source), 0);
@@ -156,7 +199,7 @@ impl State {
                     return;
                 }
                 if let Some(command) = self.queued.pop_front() {
-                    let _ = self.writer.send(format!("{command}\r").into_bytes());
+                    let _ = self.writer.send(Out::Input(format!("{command}\r").into_bytes()));
                 }
             },
             Mark::CommandStart(command) => {
@@ -208,7 +251,7 @@ pub struct Spawn {
 pub struct Session {
     pub state: Arc<FairMutex<State>>,
     pty: Option<Pty>,
-    writer: Sender<Vec<u8>>,
+    writer: Sender<Out>,
     changed: Arc<AtomicBool>,
     /// Closing this end stops the reader, which otherwise keeps the PTY open.
     stop: Option<UnixStream>,
@@ -227,17 +270,26 @@ impl Session {
         let pty = tty::new(&options, window_size(spawn.size, spawn.cell), 0)?;
         set_blocking(pty.file())?;
 
-        let (writer, outgoing) = channel::<Vec<u8>>();
+        let (writer, outgoing) = channel::<Out>();
+        let replies = Arc::new(AtomicUsize::new(0));
         let mut sink = pty.file().try_clone()?;
+        let queued = replies.clone();
         std::thread::Builder::new().name("pty-write".into()).spawn(move || {
-            while let Ok(bytes) = outgoing.recv() {
+            while let Ok(out) = outgoing.recv() {
+                let bytes = match out {
+                    Out::Input(bytes) => bytes,
+                    Out::Reply(bytes) => {
+                        queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+                        bytes
+                    },
+                };
                 if sink.write_all(&bytes).is_err() {
                     break;
                 }
             }
         })?;
 
-        let listener = Listener { writer: writer.clone(), notify: notify.clone() };
+        let listener = Listener { writer: writer.clone(), replies, notify: notify.clone() };
         let mut state = State::new(spawn.size, config.scrollback, listener, spawn.run);
         state.notify_after = notify::threshold(config);
         let state = Arc::new(FairMutex::new(state));
@@ -253,7 +305,7 @@ impl Session {
     }
 
     pub fn write(&self, bytes: impl Into<Vec<u8>>) {
-        let _ = self.writer.send(bytes.into());
+        let _ = self.writer.send(Out::Input(bytes.into()));
     }
 
     /// Call before drawing; output arriving later will notify again.
@@ -298,18 +350,13 @@ fn read_loop(mut source: File, stopped: UnixStream, state: &FairMutex<State>, ch
             Wake::Stop => return,
             Wake::Timeout => {
                 // A program that begins a synchronized update and never ends it must not freeze the view.
-                let mut guard = state.lock();
-                let State { parser, term, changes, .. } = &mut *guard;
-                parser.stop_sync(term);
-                *changes += 1;
+                state.lock().expire_sync();
                 deadline = None;
             },
             Wake::Data => match source.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    let mut state = state.lock();
-                    state.advance(&buf[..n]);
-                    deadline = state.sync_deadline();
+                    deadline = state.lock().read(&buf[..n], deadline);
                 },
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => break,

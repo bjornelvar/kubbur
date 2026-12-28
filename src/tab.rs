@@ -2,6 +2,7 @@
 //! into tab bars, which is what makes tabs draggable in and out like a browser's.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event as TermEvent, WindowSize};
@@ -16,6 +17,7 @@ use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::Window;
 
+use crate::ask;
 use crate::blocks::{self, Block};
 use crate::config::{self, Config, Rgb, Theme};
 use crate::keys;
@@ -32,7 +34,7 @@ pub enum Action {
     NewWindow,
     Close,
     Launch(String),
-    Ask(u64, String),
+    Ask(u64, String, Arc<AtomicBool>),
     Copy(String),
     Paste,
     SelectTab(usize),
@@ -48,7 +50,8 @@ enum Overlay {
 
 enum Reply {
     None,
-    Waiting(u64),
+    /// Dropping it (Esc, typing on, closing the tab) stops the tool.
+    Waiting(u64, #[allow(dead_code)] ask::Cancel),
     Command(String),
     Error(String),
 }
@@ -281,7 +284,7 @@ impl Tab {
 
     pub fn answered(&mut self, id: u64, result: Result<String, String>) {
         if let Some(Overlay::Ask { reply, .. }) = &mut self.overlay
-            && matches!(reply, Reply::Waiting(waiting) if *waiting == id)
+            && matches!(reply, Reply::Waiting(waiting, _) if *waiting == id)
         {
             *reply = match result {
                 Ok(command) => Reply::Command(command),
@@ -606,12 +609,14 @@ impl Tab {
                             return Some(Action::Copy(command));
                         }
                     },
-                    Reply::Waiting(_) => {},
+                    Reply::Waiting(..) => {},
                     _ if input.trim().is_empty() => {},
                     _ => {
                         self.asks += 1;
-                        *reply = Reply::Waiting(self.asks);
-                        return Some(Action::Ask(self.asks, input.trim().to_string()));
+                        let cancel = ask::Cancel::new();
+                        let flag = cancel.flag();
+                        *reply = Reply::Waiting(self.asks, cancel);
+                        return Some(Action::Ask(self.asks, input.trim().to_string(), flag));
                     },
                 },
                 Some(NamedKey::Backspace) => {
@@ -863,7 +868,10 @@ impl Tab {
         self.session.acknowledge();
         self.update_title();
         self.build(gpu, theme);
-        if gpu.recover_atlas() {
+        for grow in [false, true, true] {
+            if !gpu.recover_atlas(grow) {
+                break;
+            }
             self.build(gpu, theme);
         }
         if !gpu.present(&mut self.target, &self.window, &self.frame) {
@@ -1057,7 +1065,7 @@ impl Tab {
                     gpu.glyph(frame, &m, x, y, cell.c, face, fg, 1.0);
                 }
                 for c in cell.zerowidth().into_iter().flatten().filter(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}' | '\u{200d}')) {
-                    gpu.glyph(frame, &m, x, y, *c, face, fg, 1.0);
+                    gpu.mark(frame, &m, x, y, *c, face, fg, 1.0);
                 }
                 if decorated {
                     let w = if flags.contains(Flags::WIDE_CHAR) { 2.0 * cw } else { cw };
@@ -1137,7 +1145,7 @@ impl Tab {
                 lines.push(vec![(label.into(), theme.accent), (shown, theme.foreground)]);
                 match reply {
                     Reply::None => lines.push(vec![("enter ask   esc close".into(), dim)]),
-                    Reply::Waiting(_) => lines.push(vec![("thinking...".into(), dim)]),
+                    Reply::Waiting(..) => lines.push(vec![("thinking...".into(), dim)]),
                     Reply::Command(command) => {
                         lines.extend(wrap(command, columns).into_iter().map(|l| vec![(l, theme.ansi[10])]));
                         lines.push(vec![("enter put on prompt   esc close".into(), dim)]);

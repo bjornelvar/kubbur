@@ -61,13 +61,7 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
 4. Fewer dependencies: done, see below. What is left is wgpu, item 5.
 5. **Metal renderer** on branch `metal`: replace wgpu on the Mac with objc2-metal
    directly. Linux keeps wgpu, so tests still run here.
-6. **Bug hunt and speed.** From the review of the output path, before the features:
-   Defects: a synchronized update (mode 2026) that never ends freezes the view while output
-   keeps coming, since only an idle select() ends it; OSC 133 marks are handled before text
-   still in the sync buffer; a program can forge block tags with an OSC 8 `kubbur-block:` link;
-   ask.rs reads unbounded output, Esc leaves the tool running, colour codes leave `[32m`;
-   more glyphs than the atlas holds redraws every frame; unbounded reply queue; cmdline_url
-   not capped. To check: missing combining marks drawn as boxes.
+6. **Speed.** (The defects from the output path review are fixed.)
    Speed, profile first (perf): state lock held while building quads; frames drawn faster
    than anyone can see during a flood; block_at scanning all scrollback per frame.
 7. **Features**, chosen from a review of what a daily user would miss, one commit each:
@@ -102,6 +96,10 @@ after output. `cat` of 14 MB: 2.4 to 2.5 s, 390 to 440 CPU ticks.
   could save a half-closed session.
 - Fewer dependencies: 124 to 115 crates. Trimmed objc2 features; pollster, env_logger and (on
   the Mac) arboard replaced by a few lines each. RUST_LOG no longer does anything.
+- Output path fixes: an endless synchronized update no longer freezes the view; marks stay
+  in order with text; programs cannot forge block tags; Esc stops a running question; its
+  output is capped and colour codes removed; the glyph atlas grows only when one screen does
+  not fit; replies and commands kept are bounded; missing combining marks draw no box.
 
 ## Tried and dropped
 

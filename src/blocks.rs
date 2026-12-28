@@ -16,7 +16,9 @@ use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 
 use crate::osc::Source;
 
-const SCHEME: &str = "kubbur-block:";
+/// Starts with a control character, which the parser drops from an OSC 8 link, so
+/// no program can produce a tag by printing one.
+const SCHEME: &str = "\u{1}kubbur-block:";
 /// Metadata kept per tab; far more than fits in the default scrollback.
 const MAX_BLOCKS: usize = 20_000;
 
