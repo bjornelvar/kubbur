@@ -222,6 +222,12 @@ impl App {
                 },
                 Err(e) => tab.notice(e),
             },
+            Action::Ssh(host) => {
+                // Typed into a shell like a launch config's `run`, so blocks work inside it.
+                let dir = tab.directory();
+                self.open(event_loop, Open { beside: Some(id), dir, run: vec![format!("ssh {host}")], ..Default::default() });
+                self.save_session();
+            },
             Action::Ask(request, question, cancel) => {
                 let argv = self.config.ask.command.clone();
                 let proxy = self.proxy.clone();

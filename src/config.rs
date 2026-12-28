@@ -317,6 +317,67 @@ pub fn launch_names() -> Vec<String> {
     names
 }
 
+/// Host names from `Host` lines of ~/.ssh/config, in file order. Read each time, since it is
+/// only used when the list opens. A missing or unreadable file is no hosts.
+pub fn ssh_hosts() -> Vec<String> {
+    let text = std::fs::read(home().join(".ssh/config")).unwrap_or_default();
+    parse_ssh_hosts(&String::from_utf8_lossy(&text))
+}
+
+/// Plain names only: no patterns, and nothing a shell would treat as more than one word, since
+/// the name is typed into one. Include and Match are not followed.
+fn parse_ssh_hosts(text: &str) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_start();
+        // The keyword ends at white space or "=", and does not care about case.
+        let end = line.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(line.len());
+        if !line[..end].eq_ignore_ascii_case("host") {
+            continue;
+        }
+        let rest = line[end..].trim_start();
+        let rest = rest.strip_prefix('=').unwrap_or(rest);
+        for name in ssh_words(rest) {
+            let safe = name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+            if safe && !hosts.contains(&name) {
+                hosts.push(name);
+            }
+        }
+    }
+    hosts
+}
+
+/// Words of a config line: split on white space, quotes group, an unquoted `#` starts a comment.
+fn ssh_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    // Inside a word, which is there even when empty if it was quoted.
+    let mut started = false;
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.push(c),
+            None if c == '"' || c == '\'' => (quote, started) = (Some(c), true),
+            None if c == '#' && !started => break,
+            None if c.is_whitespace() => {
+                if std::mem::take(&mut started) {
+                    words.push(std::mem::take(&mut word));
+                }
+            },
+            None => {
+                word.push(c);
+                started = true;
+            },
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    words
+}
+
 pub fn load_launch(name: &str) -> Result<Launch, String> {
     let path = launch_dir().join(format!("{name}.toml"));
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -358,6 +419,22 @@ mod tests {
         assert!(Config::parse("\n[font]\nsiz = 3").unwrap_err().starts_with("line 3"));
         assert!(Config::parse("theme = \"nope\"").unwrap_err().contains("tokyo-night"));
         assert!(Config::parse("[colors]\ncursor = \"red\"").unwrap_err().contains("red"));
+    }
+
+    #[test]
+    fn ssh_hosts_are_plain_names_from_host_lines() {
+        let text = "# Host commented\n\
+            Host pi\n  HostName 10.0.0.2\n\
+            host=nas  backup # not-a-host\n\
+            HOST = \"quoted\" 'single' \"two words\"\n\
+            \tHost *.example.com web? !not gate-way\n\
+            Host pi again_1 -oProxyCommand=x a;b a$b ~x $(x) þór\n\
+            Hostname notahost\n\
+            Host\n\
+            Match host zed\n";
+        let hosts = parse_ssh_hosts(text);
+        assert_eq!(hosts, ["pi", "nas", "backup", "quoted", "single", "gate-way", "again_1"]);
+        assert!(parse_ssh_hosts("").is_empty());
     }
 
     #[test]

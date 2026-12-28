@@ -34,6 +34,7 @@ pub enum Action {
     NewWindow,
     Close,
     Launch(String),
+    Ssh(String),
     Ask(u64, String, Arc<AtomicBool>),
     Copy(String),
     Paste,
@@ -43,7 +44,7 @@ pub enum Action {
 
 enum Overlay {
     Ask { input: String, reply: Reply },
-    Launch { query: String, names: Vec<String>, selected: usize },
+    Launch { query: String, names: Vec<String>, hosts: Vec<String>, selected: usize },
     Search(Search),
     Notice(String),
 }
@@ -587,11 +588,15 @@ impl Tab {
     fn toggle_launch(&mut self) {
         self.overlay = match self.overlay {
             Some(Overlay::Launch { .. }) => None,
-            _ => match config::launch_names() {
-                names if names.is_empty() => {
+            _ => match (config::launch_names(), config::ssh_hosts()) {
+                (names, hosts) if names.is_empty() && hosts.is_empty() => {
                     Some(Overlay::Notice("No launch configs in ~/.config/kubbur/launch yet.".into()))
                 },
-                names => Some(Overlay::Launch { query: String::new(), names, selected: 0 }),
+                // A launch config named like a host takes its place.
+                (names, mut hosts) => {
+                    hosts.retain(|h| !names.contains(h));
+                    Some(Overlay::Launch { query: String::new(), names, hosts, selected: 0 })
+                },
             },
         };
         self.redraw();
@@ -651,15 +656,13 @@ impl Tab {
                 },
                 _ => {},
             },
-            Overlay::Launch { query, names, selected } => {
-                let count = matching(names, query).count();
+            Overlay::Launch { query, names, hosts, selected } => {
+                let count = listed(names, hosts, query).count();
                 match key {
                     Some(NamedKey::Enter) => {
-                        let name = matching(names, query).nth(*selected).cloned();
-                        if name.is_some() {
-                            self.overlay = None;
-                        }
-                        return name.map(Action::Launch);
+                        let (name, host) = listed(names, hosts, query).nth(*selected).map(|(n, h)| (n.clone(), h))?;
+                        self.overlay = None;
+                        return Some(if host { Action::Ssh(name) } else { Action::Launch(name) });
                     },
                     Some(NamedKey::ArrowDown) => *selected = (*selected + 1).min(count.saturating_sub(1)),
                     Some(NamedKey::ArrowUp) => *selected = selected.saturating_sub(1),
@@ -1177,17 +1180,19 @@ impl Tab {
                     Reply::Error(e) => lines.extend(wrap(e, columns).into_iter().map(|l| vec![(l, theme.ansi[1])])),
                 }
             },
-            Overlay::Launch { query, names, selected } => {
+            Overlay::Launch { query, names, hosts, selected } => {
                 caret = true;
                 lines.push(vec![("Launch ".into(), theme.accent), (tail(query, columns / 2), theme.foreground)]);
                 let visible = self.size.rows.saturating_sub(3).clamp(1, 8);
                 let skip = selected.saturating_sub(visible - 1);
-                for (i, name) in matching(names, query).enumerate().skip(skip).take(visible) {
-                    lines.push(vec![if i == *selected {
-                        (format!("> {name}"), theme.foreground)
-                    } else {
-                        (format!("  {name}"), dim)
-                    }]);
+                for (i, (name, host)) in listed(names, hosts, query).enumerate().skip(skip).take(visible) {
+                    let (mark, color) = if i == *selected { ('>', theme.foreground) } else { (' ', dim) };
+                    let mut line = vec![(format!("{mark} {name}"), color)];
+                    // Hosts come after the configs, with a dim tag.
+                    if host {
+                        line.push(("  ssh".into(), dim));
+                    }
+                    lines.push(line);
                 }
             },
             Overlay::Search(search) => {
@@ -1239,6 +1244,11 @@ fn reveal(term: &mut alacritty_terminal::term::Term<Listener>, search: &Search, 
 fn matching<'a>(names: &'a [String], query: &str) -> impl Iterator<Item = &'a String> {
     let query = query.to_lowercase();
     names.iter().filter(move |n| n.to_lowercase().contains(&query))
+}
+
+/// Launch configs, then ssh hosts, that match the query.
+fn listed<'a>(names: &'a [String], hosts: &'a [String], query: &str) -> impl Iterator<Item = (&'a String, bool)> {
+    matching(names, query).map(|n| (n, false)).chain(matching(hosts, query).map(|h| (h, true)))
 }
 
 fn button_code(button: MouseButton) -> u8 {
@@ -1434,6 +1444,16 @@ mod tests {
         assert_eq!(input(None, true, false, paste), Ok(None));
         assert_eq!(input(Some("ls"), false, false, paste), Ok(None));
         assert_eq!(input(Some("ls"), true, true, paste), Ok(None));
+    }
+
+    #[test]
+    fn the_list_has_launch_configs_first_then_hosts() {
+        let strings = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (names, hosts) = (strings(&["work", "Pi-launch"]), strings(&["nas", "pi"]));
+        let all: Vec<_> = listed(&names, &hosts, "").map(|(n, h)| (n.as_str(), h)).collect();
+        assert_eq!(all, [("work", false), ("Pi-launch", false), ("nas", true), ("pi", true)]);
+        let some: Vec<_> = listed(&names, &hosts, "PI").map(|(n, h)| (n.as_str(), h)).collect();
+        assert_eq!(some, [("Pi-launch", false), ("pi", true)]);
     }
 
     #[test]

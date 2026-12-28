@@ -28,7 +28,7 @@ To try it without installing: `cargo run --release`.
 | Option+→ | accept one word of it (as zsh's forward-word, so your `WORDCHARS` count) |
 | Cmd+F | search; Enter or Cmd+G for the next match up, Shift for down, Esc closes |
 | Cmd+I | ask "how do I…" |
-| Cmd+P | open a launch config |
+| Cmd+P | open a launch config, or a tab running `ssh HOST` for a host in `~/.ssh/config` |
 | Cmd+K | clear |
 | Cmd+plus / minus / 0 | text size |
 | Cmd+click | open a link |
@@ -60,6 +60,11 @@ Launch configs go in `~/.config/kubbur/launch/NAME.toml`; see
 [examples/launch/work.toml](examples/launch/work.toml). Commands in `run` are
 typed one at a time, each when the previous one is done. After `ssh HOST`, the rest
 run on that machine.
+
+Cmd+P also lists the hosts named on `Host` lines of `~/.ssh/config` (plain names only, no
+wildcards, no `Include`), after the launch configs and marked `ssh`. A launch config named
+like a host replaces it. Choosing a host opens a tab and types `ssh HOST` into it, so blocks work.
+The file is read each time the list opens.
 
 Starting Kubbur with no DIR and no `--launch` reopens the windows and tabs that were
 open when it quit (also after a crash), each in its folder and with its
