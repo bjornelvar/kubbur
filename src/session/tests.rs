@@ -203,8 +203,9 @@ fn a_pasted_command_waits_on_the_prompt() {
     let shell = Shell::start("paste", "", "", &[]);
     shell.wait_prompt(0);
     shell.session.write("echo kept; ");
+    // zsh turns it on just after the prompt.
+    shell.wait("paste mode", |s| s.term.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE));
     let mode = *shell.session.state.lock().term.mode();
-    assert!(mode.contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE));
     shell.session.write(crate::keys::paste("echo one\necho two", mode));
     shell.wait("pasted text", |s| screen(s).contains("echo two"));
     // Typed text stays, the paste is not run, and the next line takes it all.
@@ -830,7 +831,6 @@ fn closed_sessions_leave_no_threads_or_descriptors() {
     assert!(fds_after <= fds, "descriptors {fds} -> {fds_after}");
 }
 
-// Copying text that ends on the oldest line of the scrollback, when a wide character did not
 // Closing a tab must end its shell also in the middle of output, which a Mac holds a program
 // back for until it is read, and when the shell ignores the signal.
 #[test]
@@ -856,6 +856,7 @@ fn closing_a_tab_ends_its_shell() {
     }
 }
 
+// Copying text that ends on the oldest line of the scrollback, when a wide character did not
 // fit at the end of that line, makes alacritty_terminal look at the line before it.
 #[test]
 fn copying_the_oldest_line_cannot_look_before_it() {
