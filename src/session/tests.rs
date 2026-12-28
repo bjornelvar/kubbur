@@ -319,9 +319,30 @@ fn command(shell: &Shell, id: u64) -> (String, Option<i32>, String) {
     (block.command.clone().unwrap_or_default(), block.exit, output_text(&state.term, id).unwrap())
 }
 
+/// Our side of ssh, as the far end describes it.
+fn far(shell: &str) -> String {
+    format!("{}/{shell}", if cfg!(target_os = "macos") { "Darwin" } else { "Linux" })
+}
+
+/// A bash new enough for blocks. macOS comes with 3.2, so there the tests that need one are
+/// skipped unless Homebrew's is installed; anywhere else it has to be there.
+fn bash_path() -> Option<&'static str> {
+    let new = |path: &&str| {
+        let test = "(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 ))";
+        std::process::Command::new(path).args(["-c", test]).status().is_ok_and(|s| s.success())
+    };
+    let found = ["/bin/bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash"].into_iter().find(new);
+    assert!(found.is_some() || cfg!(target_os = "macos"), "these tests need bash 4.4");
+    if found.is_none() {
+        eprintln!("skipped: no bash 4.4 here");
+    }
+    found
+}
+
 #[test]
 fn ssh_sessions_have_blocks_with_bash() {
-    let shell = with_ssh("ssh-bash", "/bin/bash", "PS1='far% '; greeting=hi; HISTCONTROL=ignoreboth");
+    let Some(bash) = bash_path() else { return };
+    let shell = with_ssh("ssh-bash", bash, "PS1='far% '; greeting=hi; HISTCONTROL=ignoreboth");
     shell.run("ssh -p 22 pi", 1);
     shell.run("echo $greeting $0; false", 2);
     shell.run("echo $?", 3);
@@ -331,7 +352,7 @@ fn ssh_sessions_have_blocks_with_bash() {
     shell.run("ls -A", 6);
     {
         let state = shell.session.state.lock();
-        assert_eq!(state.blocks.remote(), Some("Linux/bash"));
+        assert_eq!(state.blocks.remote(), Some(far("bash").as_str()));
         assert_eq!(state.blocks.parent().unwrap().command.as_deref(), Some("ssh -p 22 pi"));
         assert!(state.blocks.parent().unwrap().is_running());
         // A new tab opens on this machine, so the far side's folder must not leak in.
@@ -339,7 +360,7 @@ fn ssh_sessions_have_blocks_with_bash() {
     }
     shell.run("exit 7", 7);
 
-    assert_eq!(command(&shell, 1), ("echo $greeting $0; false".into(), Some(1), "hi /bin/bash".into()));
+    assert_eq!(command(&shell, 1), ("echo $greeting $0; false".into(), Some(1), format!("hi {bash}")));
     assert_eq!(command(&shell, 2), ("echo $?".into(), Some(0), "1".into()));
     assert_eq!(command(&shell, 3), ("echo $?".into(), Some(0), "0".into()));
     assert_eq!(command(&shell, 4), ("echo 'secret   100%'".into(), Some(0), "secret   100%".into()));
@@ -356,7 +377,7 @@ fn ssh_sessions_have_blocks_with_zsh() {
     shell.run("ssh pi", 1);
     shell.run("echo $greeting; false", 2);
     shell.run("ls -A", 3);
-    assert_eq!(shell.session.state.lock().blocks.remote(), Some("Linux/zsh"));
+    assert_eq!(shell.session.state.lock().blocks.remote(), Some(far("zsh").as_str()));
     shell.run("exit", 4);
     assert_eq!(command(&shell, 1), ("echo $greeting; false".into(), Some(1), "hi".into()));
     let leftovers = command(&shell, 2).2;
@@ -388,7 +409,8 @@ fn other_uses_of_ssh_are_left_alone() {
 
 #[test]
 fn launch_commands_continue_inside_ssh() {
-    let shell = with_ssh_and_launch("ssh-launch", "/bin/bash", "PS1='far% '", &["ssh pi", "echo on ${PWD##*/}"]);
+    let Some(bash) = bash_path() else { return };
+    let shell = with_ssh_and_launch("ssh-launch", bash, "PS1='far% '", &["ssh pi", "echo on ${PWD##*/}"]);
     shell.wait_prompt(2);
     assert_eq!(command(&shell, 1), ("echo on ${PWD##*/}".into(), Some(0), "on far".into()));
 }
@@ -410,7 +432,8 @@ fn slow_commands_are_announced_once() {
 
 #[test]
 fn ending_an_ssh_session_is_not_announced() {
-    let shell = with_ssh("ssh-notes", "/bin/bash", "PS1='far% '");
+    let Some(bash) = bash_path() else { return };
+    let shell = with_ssh("ssh-notes", bash, "PS1='far% '");
     shell.run("ssh pi", 1);
     shell.run("sleep 1.1", 2);
     // The session has run longer than the threshold by now; the command inside counts, ssh does not.
@@ -547,7 +570,8 @@ fn shell_home(name: &str) -> PathBuf {
 #[test]
 fn ssh_sessions_survive_strict_remote_profiles() {
     // Both options stay on in the interactive shell afterwards.
-    let shell = with_ssh("ssh-strict", "/bin/bash", "set -eu; PS1='far% '; greeting=hi");
+    let Some(bash) = bash_path() else { return };
+    let shell = with_ssh("ssh-strict", bash, "set -eu; PS1='far% '; greeting=hi");
     shell.run("ssh pi", 1);
     shell.run("echo $greeting; true", 2);
     shell.run("echo ${PS0:-none}", 3);
@@ -873,7 +897,7 @@ fn a_click_works_in_vi_mode_and_inside_ssh() {
     shell.click("one", 0);
     shell.type_and_see("A", "Aone two");
 
-    for remote in ["/bin/bash", zsh_path()] {
+    for remote in bash_path().into_iter().chain([zsh_path()]) {
         let name = format!("click-ssh-{}", remote.rsplit('/').next().unwrap());
         let shell = with_ssh(&name, remote, "PS1='far%% '");
         shell.run("ssh pi", 1);
