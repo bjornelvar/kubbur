@@ -31,7 +31,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 </dict></plist>
 PLIST
-codesign --force --sign - "$app"
+# The hardened runtime keeps other programs from loading their code into the app (DYLD_INSERT_LIBRARIES)
+# and so using what macOS lets it do.
+codesign --force --options runtime --sign - "$app"
 echo "Built $app, $KUBBUR_VERSION"
 if [[ "${1:-}" == --install ]]; then
   rm -rf /Applications/Kubbur.app
