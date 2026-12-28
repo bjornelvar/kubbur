@@ -598,6 +598,18 @@ fn queries_that_are_never_read_cannot_fill_memory() {
     assert!(queued < 1 << 20, "{queued} bytes of replies queued");
 }
 
+#[test]
+fn answers_from_the_window_count_towards_the_same_cap() {
+    let (writer, sent) = std::sync::mpsc::channel();
+    let listener = Listener { writer, replies: Arc::new(AtomicUsize::new(0)), notify: Arc::new(|_| {}) };
+    // What a tab answers to a colour query.
+    for _ in 0..100_000 {
+        listener.reply("\x1b]11;rgb:1515/1818/1c1c\x07".into());
+    }
+    let queued = sent.try_iter().count();
+    assert!(queued > 0 && queued < 10_000, "{queued} replies queued");
+}
+
 // alacritty_terminal 0.26 leaves the second half of a wide character alone in column 0 after
 // "delete character" there, then steps back from it with an unchecked subtraction: a panic,
 // which aborts every tab.

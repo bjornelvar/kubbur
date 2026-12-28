@@ -60,16 +60,20 @@ pub struct Listener {
     notify: Arc<NotifyFn>,
 }
 
+impl Listener {
+    /// Answers a program's query. Never blocks: the reader thread calls this too.
+    fn reply(&self, text: String) {
+        if self.replies.load(Ordering::Relaxed) < MAX_QUEUED_REPLIES {
+            self.replies.fetch_add(text.len(), Ordering::Relaxed);
+            drop(self.writer.send(Out::Reply(text.into_bytes())));
+        }
+    }
+}
+
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         match event {
-            Event::PtyWrite(text) => {
-                // Never blocks: the reader thread is the one calling this.
-                if self.replies.load(Ordering::Relaxed) < MAX_QUEUED_REPLIES {
-                    self.replies.fetch_add(text.len(), Ordering::Relaxed);
-                    drop(self.writer.send(Out::Reply(text.into_bytes())));
-                }
-            },
+            Event::PtyWrite(text) => self.reply(text),
             Event::Title(_)
             | Event::ResetTitle
             | Event::ClipboardStore(..)
@@ -331,7 +335,7 @@ pub struct Spawn {
 pub struct Session {
     pub state: Arc<FairMutex<State>>,
     pty: Option<Pty>,
-    writer: Sender<Out>,
+    listener: Listener,
     changed: Arc<AtomicBool>,
     /// Closing this end stops the reader, which otherwise keeps the PTY open.
     stop: Option<UnixStream>,
@@ -369,8 +373,8 @@ impl Session {
             }
         })?;
 
-        let listener = Listener { writer: writer.clone(), replies, notify: notify.clone() };
-        let mut state = State::new(spawn.size, config.scrollback, listener, spawn.run);
+        let listener = Listener { writer, replies, notify: notify.clone() };
+        let mut state = State::new(spawn.size, config.scrollback, listener.clone(), spawn.run);
         state.notify_after = notify::threshold(config);
         let state = Arc::new(FairMutex::new(state));
         let changed = Arc::new(AtomicBool::new(false));
@@ -381,11 +385,16 @@ impl Session {
             .name("pty-read".into())
             .spawn(move || read_loop(source, stopped, &shared, &flag, &*notify))?;
 
-        Ok(Self { state, pty: Some(pty), writer, changed, stop: Some(stop) })
+        Ok(Self { state, pty: Some(pty), listener, changed, stop: Some(stop) })
     }
 
     pub fn write(&self, bytes: impl Into<Vec<u8>>) {
-        let _ = self.writer.send(Out::Input(bytes.into()));
+        let _ = self.listener.writer.send(Out::Input(bytes.into()));
+    }
+
+    /// For answers to a program's queries, which are dropped when it does not read them.
+    pub fn reply(&self, text: String) {
+        self.listener.reply(text);
     }
 
     /// Call before drawing; output arriving later will notify again.

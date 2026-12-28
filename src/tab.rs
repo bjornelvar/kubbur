@@ -281,11 +281,11 @@ impl Tab {
             TermEvent::ColorRequest(index, reply) => {
                 let set = self.session.state.lock().term.colors()[index];
                 let [r, g, b] = set.map(from_vte).unwrap_or_else(|| indexed(theme, index));
-                self.session.write(reply(VteRgb { r, g, b }));
+                self.session.reply(reply(VteRgb { r, g, b }));
             },
             TermEvent::TextAreaSizeRequest(reply) => {
                 let (cell_width, cell_height) = self.cell();
-                self.session.write(reply(WindowSize {
+                self.session.reply(reply(WindowSize {
                     num_lines: self.size.rows as u16,
                     num_cols: self.size.columns as u16,
                     cell_width,
