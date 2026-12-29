@@ -4,21 +4,14 @@ A small, fast macOS + zsh terminal in Rust for one person: command blocks, nativ
 configs, history suggestions. Speed and light weight beat features. AI is only the one-line Cmd+I
 lookup; no chat, nothing more of it. README.md lists the features, keys and layout of `src/`.
 
-## Where things stand (2026-12-28)
+## Start with HANDOFF.md
 
-- Everything is on `main`, public on GitHub under MIT. `overnight` and `metal` are merged into it and can be deleted.
-- Written on a Raspberry Pi. On the Mac, 0.4.0 passes all tests and lint, and a debug build (where
-  objc2 checks every message signature) has been driven through tabs, windows, search, zoom, ask,
-  copy, quit and restore without a complaint. Notifications need the installed app and have not.
-- The Linux build has not been checked since 0.3.0: that needs Docker.
-- `docs/NOTES.md` has what is left to confirm, "Try on the Mac"; delete a line once it is. It also
-  says what was tried and dropped, and why.
+Before doing anything, `git pull` and read `HANDOFF.md`: it says where things stand, who works on what
+and on which branch. Before you stop, bring it up to date and commit it with your work. That is how
+the agents on the Mac and on the Raspberry Pi stay in step.
 
-What is left:
-
-1. The ssh tests with bash skip themselves on a Mac, which has bash 3.2. `brew install bash` runs them.
-2. The rest of the list. Most at risk: notifications from an ad-hoc signed app, the Option key
-   and dead keys on an Icelandic layout, saved tabs after Cmd+Q and after dragging a tab out.
+`docs/NOTES.md` has what is left to confirm, "Try on the Mac"; delete a line once it is. It also
+says what was tried and dropped, and why.
 
 ## Working on the Mac
 

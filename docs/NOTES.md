@@ -47,24 +47,19 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 
 ## Try on the Mac
 
-- `ssh HOST`: the background and title bar change, and change back at `exit` and when the connection drops.
-- `/update` from an older release: installs, and `y` restarts Kubbur with the same tabs and without the grey line.
+- An `ssh` connection that drops: the background and title bar change back.
 - Word of the day: in the first tab at every start, in front after the tabs are restored, also with several windows, and a new one the
   next day in a Kubbur that was left open. No "Last login" in any tab.
 - The font is JetBrains Mono without having it installed (it is inside the app); bold and italic
   too: `printf '\e[1mbold \e[0;3mitalic \e[1;3mboth\e[0m\n'`. Under `cargo run` it is Menlo unless installed.
 - A click in the line you are typing moves the cursor; with a grey suggestion showing, a click
   on it must not accept it. Dragging still selects.
-- Cmd+F: á, þ and ö typed into the search bar.
-- `sleep 11` in one tab, switch to another app: a notification should appear. macOS asks
+- `sleep 11` in one tab, switch to another app, with Do Not Disturb off: a notification should appear. macOS asks
   for permission the first time. An ad-hoc signed app might be refused; the title mark
   works either way.
-- Quit with Cmd+Q and start again: same windows, tabs in the same order, same folders.
-  Also after dragging a tab to another window.
 - option_as_alt = "left" or "right" with an Icelandic layout: the other Option still composes @ | { } [ ] without ESC. Edit the config while running: open windows follow at once.
 - Cmd+click a URL inside another URL (`?r=https://b.com`), on both parts; Cmd+click in `vim` with mouse on, no stray release.
 - Move a window to a display with another scale: `stty size` fine and `printf '\e[14t'` (pixel size) follows.
-- Cmd+Q with several tabs and windows: the saved session keeps all of them (saving stops at the first window the system closes).
 - Copy and paste in a Mac build now use NSPasteboard instead of arboard: copy with Cmd+C (a block and a selection), paste with Cmd+V (including text with á, þ, emoji and a multi-line paste), and OSC 52 (`printf '\e]52;c;%s\a' "$(printf hi | base64)"` then Cmd+V elsewhere). Empty or non-text clipboard: Cmd+V does nothing at the prompt.
 - Cmd+V in Claude Code with a picture on the clipboard adds the picture (it gets an empty paste, as from other terminals).
 - OSC 52 only counts from the tab in use: `sleep 3; printf '\e]52;c;%s\a' "$(printf hidden | base64)"`, go to another tab before it ends, Cmd+V there: still what you copied before.
@@ -78,7 +73,6 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 - Cmd+, opens ~/.config/kubbur/config.toml in the default text editor; with the file gone it is created from the defaults first, and an existing one is never touched.
 - Option+forward-delete (fn+Option+Backspace) deletes the word after the cursor in zsh.
 - Cmd+Shift+W with three tabs closes all; with a command running in any of them it asks once ("Close again"), then ends them. Cmd+Shift+T brings the tabs back one by one.
-- Reorder tabs by dragging within one tab bar, Cmd+Q at once, start again: is the new order kept? (Saving relies on a focus event that may not come.)
 
 ## Try on the Mac: Metal
 
