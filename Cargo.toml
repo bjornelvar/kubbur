@@ -32,6 +32,10 @@ bytemuck = { version = "1", features = ["derive"] }
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11"] }
 
+# alacritty_terminal's search, which Kubbur does not use, needs it. See the top of its lib.rs.
+[patch.crates-io]
+regex-automata = { path = "stubs/regex-automata" }
+
 [profile.release]
 opt-level = 3
 lto = "thin"
