@@ -9,44 +9,51 @@ Where the work stands, for whoever picks it up next, on the Mac or on the Raspbe
 
 ## Now (2026-12-29)
 
-`main` is 0.8.0, published, plus fixes for the tests in the container that no release needs.
-On the Mac all tests and lint pass. The Linux build has not been checked since 0.3.0.
+`main` is 0.8.0, published. The Pi's task, fewer crates and faster builds, is done on `fewer-crates` and
+waits for the Mac. Tests (three times), lint for both systems and the bench pass there for every change.
 
 | Who | Branch | What |
 | --- | --- | --- |
-| Pi | `fewer-crates` | the task below |
-| Mac | `main` | nothing under way |
+| Mac | `fewer-crates` | try it as below, then merge |
+| Pi | | nothing under way |
 
-## Task for the Pi: fewer crates, faster builds
+## What is on `fewer-crates`
 
-1. `docker compose build`, then `scripts/check.sh bench`. Fix what fails first, one commit per fix, and keep
-   the numbers it prints: they are what later changes are compared with.
-2. Measure a build from nothing, and one after touching `src/main.rs`, before and after each change:
-   `cargo build --release --locked --timings` with an empty `CARGO_TARGET_DIR`.
-3. Remove crates where what replaces them is small and clear. One commit per crate, with the number of
-   crates, build time and binary size before and after in its message. `check.sh` passes for each.
-4. A change that gains nothing you can measure is dropped, with a line in `docs/NOTES.md` under
-   "Tried and dropped". Read that list first: some crates have been tried already.
+Four small fixes so that the checks run on Linux again (the bench waited for a window title that had
+changed, for ever), then three changes. On the Pi, for the Mac build without its linking, best of three:
 
-The Pi can only type-check the Mac code. List here what has to be tried on the Mac before merging.
+| After | Crates | Release, from nothing | CPU time | After touching `main.rs` | Debug, from nothing |
+| --- | --- | --- | --- | --- | --- |
+| 0.8.0 | 76 | 67 s | 113 s | 23 s | 43 s |
+| own TOML reader, no `serde` | 67 | 57 s | 97 s | 20 s | 34 s |
+| stand-in for `regex-automata` | 65 | 47 s | 77 s | 19 s | 29 s |
+| CoreText without `crossfont` | 59 | 46 s | 75 s | 19 s | 28 s |
 
-### What is known, measured on the Mac at 0.8.0
+Window, memory, idle and output speed did not change.
 
-- Crates: 76 in the Mac app, 117 in the Linux build. Most of the difference is `wgpu` and `arboard`, which
-  are only for testing on Linux. The app is what counts.
-- From nothing: release 17 s, debug 7 s. After touching `main.rs`: release 8 s, debug 0.5 s.
-- Kubbur itself is 8.7 s of the release build, with `lto = "thin"` and `codegen-units = 1`. Crates build side by
-  side before that, so removing small ones hardly shows. Next are `regex-automata` with `regex-syntax` (8 s
-  together), then the two versions of `objc2-foundation` and `objc2-app-kit`.
+- **`src/toml.rs`** agreed with the `toml` crate on its whole test suite but for dates, and on a million made-up files.
+  It no longer takes a table written as a list, `font = ["Menlo", 13]`, which worked by accident.
+- **`stubs/regex-automata`** has the names that `alacritty_terminal` needs to compile, and nothing that runs.
+  A new `alacritty_terminal` may need more names; its `lib.rs` says what to do.
+- **`src/fonts/coretext.rs`** has **never run**, only its types are checked. It is about 230 lines, much of it unsafe,
+  and gains 6 crates but hardly any time. If it gives trouble, revert that one commit; the others do not need it.
 
-Crates that would go with each one that we ask for:
+## Try on the Mac before merging
 
-| Crate | Takes along | Notes |
-| --- | --- | --- |
-| `alacritty_terminal` | about 19 | The emulator, so it stays. It alone pulls in `regex-automata`, for a search that Kubbur does not use. See if it can be left out without keeping a copy of the crate. |
-| `winit` | about 16 | Uses `objc2` 0.5 where Kubbur uses 0.6, so both are built. See if a newer release ends that. |
-| `toml` | about 10 | Reads the config and launch files, writes the saved tabs. A parser of our own must read every config that works today. |
-| `crossfont` | about 6 | Also on `objc2` 0.5. Calling CoreText directly is Mac-only code, which the Pi cannot run. |
+1. `cargo test`. `characters_come_out_as_their_font_has_them` and `folders_are_drawn_and_no_other_icons` are
+   the first to run the CoreText code. The build must link, too: the Pi cannot do that.
+2. `scripts/bundle.sh` and `scripts/look.sh` on the commit before "Kubbur asks CoreText for its glyphs itself", keep
+   `dist/look-*.png` elsewhere, then the same on that commit. The text should be the same to the pixel.
+3. Fonts in the config: Menlo, one of your own, one that does not exist (gives Menlo). Bold and italic in each.
+   Characters from other fonts: `echo '日本 🦀 ⌘ ✔ ☃ ➜'`.
+4. Your own config, launch files and the tabs saved by 0.8.0 still open. A mistake in the config says its line.
+5. Zoom, and a display with another scale: text stays sharp.
+6. Time `cargo build --release` from nothing and after touching `main.rs`: 17 and 8 s before.
+
+## Next, if wanted
+
+- `winit` 0.31, when it is no longer a beta: 59 to 47 crates, and nothing is built in two versions any more. It
+  and the crates it brings are 25 of the 59 now, and the largest part of the build after Kubbur itself.
 
 ## Open
 

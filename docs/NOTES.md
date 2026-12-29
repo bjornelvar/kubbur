@@ -18,8 +18,12 @@ only the one-line Cmd+I lookup; nothing more of it.
   list what to try below.
 
 Measured on the Pi with software rendering, so only for comparison: window after about
-85 ms, idle CPU 0, memory 107 MB at start and 135 MB after output, `cat` of 14 MB in
-2.3 to 2.5 s, 76 crates in the Mac build.
+90 to 120 ms, idle CPU 0, memory 106 MB at start and 137 MB after output, `cat` of 14 MB in
+2.2 to 2.4 s, 59 crates in the Mac build. One run differs from the next by up to 5%, so run two
+builds in turn, a few times, before believing a difference.
+
+The Pi's kernel ignores `mem_limit` in `compose.yaml` (it has no memory control group). A Linux release
+build from nothing can use up its memory and slow down all that runs there: use `CARGO_BUILD_JOBS=1`.
 
 `KubburSymbols-Regular.ttf` is Symbols Nerd Font 3.5.1 cut down with fontTools to U+E0B4 to U+E0D7 and the
 folder, U+E5FF, and renamed: 15 KB in place of 2.5 MB. `image` in `src/render.rs` has the list of
@@ -44,6 +48,13 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
   hotkey, ligatures, images, blur, key config, regex search (cost or no need).
 - Wrapping `exec` in a function to keep blocks after `exec zsh`: would break `exec 3>&1`.
 - A light and a dark theme that follow the system: one theme is enough for now.
+
+- `lto = "off"`: a release build after touching `main.rs` in 14.5 s, not 19.5 (on the Pi), and a binary 2.5%
+  smaller, but output maybe 1% slower. Debug builds are the ones we wait for, and they take under a second.
+- Stand-ins like the one for `regex-automata` for `polling` and `tracing`, which Kubbur hardly uses either: each
+  builds in half a second, next to others.
+- `winit` 0.31, for now: only a beta (0.31.0-beta.5), with other calls. It uses the same `objc2` as Kubbur, which
+  would take the Mac build from 59 to 47 crates, with nothing built in two versions and no `syn`.
 
 ## Try on the Mac
 
@@ -73,6 +84,9 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 - Cmd+, opens ~/.config/kubbur/config.toml in the default text editor; with the file gone it is created from the defaults first, and an existing one is never touched.
 - Option+forward-delete (fn+Option+Backspace) deletes the word after the cursor in zsh.
 - Cmd+Shift+W with three tabs closes all; with a command running in any of them it asks once ("Close again"), then ends them. Cmd+Shift+T brings the tabs back one by one.
+
+- Glyphs come from `src/fonts/coretext.rs`, no longer from crossfont: `HANDOFF.md` has the steps.
+- The config file, launch files and saved tabs are read by `src/toml.rs`: your own still work, and a mistake in one says its line.
 
 ## Try on the Mac: Metal
 
