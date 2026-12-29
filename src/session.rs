@@ -469,6 +469,7 @@ impl Session {
     /// A program is asking for a password: it reads whole lines and does not show what is typed.
     /// Shells turn the echo off too, but take key by key. ssh asks on its own; what runs at its
     /// far end cannot be seen from here.
+    #[cfg(any(target_os = "macos", test))]
     pub fn hides_typing(&self) -> bool {
         let Some(pty) = &self.pty else { return false };
         // SAFETY: the descriptor is open, and a zeroed termios is a valid one to fill in.
