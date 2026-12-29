@@ -1,6 +1,7 @@
 mod ask;
 mod blocks;
 mod config;
+mod fonts;
 mod gpu;
 mod keys;
 #[cfg(target_os = "macos")]
