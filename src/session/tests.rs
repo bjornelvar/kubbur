@@ -699,7 +699,8 @@ line.log' kept src/a.log"#;
     let here = run(0, "ls");
     assert!(here.starts_with("args: -a\nfilenames:\n") && here.contains("'it''s.log'") && here.contains("'out'"), "{here}");
     assert!(!here.contains("kept") && !here.contains("src") && !here.contains("line.log"), "{here}");
-    run(1, "clear");
+    // Where clear empties the scrollback too, its own block goes with it.
+    shell.run("clear", 2);
     let other = run(2, "ls src");
     assert!(other.contains("args: -a src") && other.contains("'a.log'") && !other.contains("'out'"), "{other}");
     // Nothing ignored, everything ignored, not on the screen, a theme of your own.
