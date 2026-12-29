@@ -6,6 +6,7 @@ use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
 use crate::config::{self, Launch, LaunchTab, LaunchWindow};
+use crate::toml;
 
 pub struct Saver {
     dir: PathBuf,
@@ -105,15 +106,24 @@ pub fn build(groups: Vec<Vec<LaunchTab>>) -> Launch {
 }
 
 pub fn render(launch: &Launch) -> String {
-    if launch.windows.is_empty() {
-        return String::new();
+    let mut out = String::new();
+    for window in &launch.windows {
+        out += if out.is_empty() { "[[window]]\n" } else { "\n[[window]]\n" };
+        for tab in &window.tabs {
+            out += "\n[[window.tab]]\n";
+            for (name, text) in [("title", &tab.title), ("dir", &tab.dir)] {
+                if let Some(text) = text {
+                    out += &format!("{name} = {}\n", toml::quote(text));
+                }
+            }
+        }
     }
-    toml::to_string(launch).unwrap_or_default()
+    out
 }
 
 /// Anything but a usable file gives None. Commands are dropped: they are never rerun.
 pub fn parse(text: &str) -> Option<Launch> {
-    let mut launch: Launch = toml::from_str(text).ok()?;
+    let mut launch: Launch = toml::parse(text).ok()?;
     launch.windows.retain(|w| !w.tabs.is_empty());
     for tab in launch.windows.iter_mut().flat_map(|w| &mut w.tabs) {
         tab.run.clear();

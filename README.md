@@ -145,7 +145,7 @@ for testing). It only draws when something changes.
 - `src/blocks.rs`: tags prompt cells with a block id. The tag lives in the grid, so
   blocks stay correct through scrolling and resizing.
 - `src/session.rs`: PTY and its threads. `src/tab.rs`: one window's input and drawing.
-- `src/restore.rs`: the saved tabs. `src/render.rs`: fonts and glyph atlas. `src/gpu/`: Metal and wgpu backends. `src/mac.rs`: native window tabs.
+- `src/restore.rs`: the saved tabs. `src/toml.rs`: reads the config files. `src/render.rs`: fonts and glyph atlas. `src/gpu/`: Metal and wgpu backends. `src/mac.rs`: native window tabs.
 
 Blocks and suggestions need zsh on the Mac.
 

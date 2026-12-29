@@ -4,14 +4,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use serde::{Deserialize, Serialize};
-
 use crate::tint::Tints;
+use crate::toml::{self, settings};
 
 pub const EXAMPLE: &str = include_str!("../examples/config.toml");
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Config {
     pub theme: String,
     pub scrollback: usize,
@@ -33,6 +31,7 @@ pub struct Config {
     /// Backgrounds by host name or folder.
     pub tints: BTreeMap<String, String>,
 }
+settings!(Config: theme, scrollback, restore, option_as_alt, notify_after, word_of_the_day, ssh_tint, font, window, shell, ask, colors, tints);
 
 impl Default for Config {
     fn default() -> Self {
@@ -54,12 +53,12 @@ impl Default for Config {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Font {
     pub family: String,
     pub size: f32,
 }
+settings!(Font: family, size);
 
 impl Default for Font {
     fn default() -> Self {
@@ -68,13 +67,13 @@ impl Default for Font {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Window {
     pub columns: u16,
     pub rows: u16,
     pub padding: u16,
 }
+settings!(Window: columns, rows, padding);
 
 impl Default for Window {
     fn default() -> Self {
@@ -82,8 +81,7 @@ impl Default for Window {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Shell {
     /// Empty means the login shell.
     pub program: String,
@@ -93,6 +91,7 @@ pub struct Shell {
     /// Carry the integration into ssh sessions.
     pub ssh: bool,
 }
+settings!(Shell: program, args, integration, suggestions, ssh);
 
 impl Default for Shell {
     fn default() -> Self {
@@ -100,12 +99,12 @@ impl Default for Shell {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Ask {
     /// Reads the question on stdin, prints a command. Empty turns the feature off.
     pub command: Vec<String>,
 }
+settings!(Ask: command);
 
 impl Default for Ask {
     fn default() -> Self {
@@ -119,8 +118,7 @@ impl Default for Ask {
 
 pub type Rgb = [u8; 3];
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default)]
 pub struct ColorOverrides {
     pub background: Option<String>,
     pub foreground: Option<String>,
@@ -130,6 +128,7 @@ pub struct ColorOverrides {
     /// The 16 ANSI colours, in order.
     pub ansi: Option<Vec<String>>,
 }
+settings!(ColorOverrides: background, foreground, cursor, selection, accent, ansi);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
@@ -197,13 +196,7 @@ fn parse_hex(s: &str) -> Result<Rgb, String> {
 
 impl Config {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let config: Config = toml::from_str(text).map_err(|e| {
-            let line = e.span().map(|s| text[..s.start].matches('\n').count() + 1);
-            match line {
-                Some(line) => format!("line {line}: {}", e.message()),
-                None => e.message().to_string(),
-            }
-        })?;
+        let config: Config = toml::parse(text)?;
         config.theme()?;
         if !(4.0..=100.0).contains(&config.font.size) {
             return Err("font.size must be between 4 and 100".into());
@@ -319,30 +312,25 @@ pub fn data_dir() -> PathBuf {
 
 // --- launch configs --------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Launch {
-    #[serde(rename = "window")]
     pub windows: Vec<LaunchWindow>,
 }
+settings!(Launch: windows "window");
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LaunchWindow {
-    #[serde(rename = "tab")]
     pub tabs: Vec<LaunchTab>,
 }
+settings!(LaunchWindow: tabs "tab");
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LaunchTab {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub run: Vec<String>,
 }
+settings!(LaunchTab: title, dir, run);
 
 fn launch_dir() -> PathBuf {
     config_dir().join("launch")
@@ -425,7 +413,7 @@ fn ssh_words(line: &str) -> Vec<String> {
 pub fn load_launch(name: &str) -> Result<Launch, String> {
     let path = launch_dir().join(format!("{name}.toml"));
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let launch: Launch = toml::from_str(&text).map_err(|e| format!("{name}.toml: {}", e.message()))?;
+    let launch: Launch = toml::parse(&text).map_err(|e| format!("{name}.toml: {e}"))?;
     if launch.windows.iter().all(|w| w.tabs.is_empty()) {
         return Err(format!("{name}.toml has no tabs"));
     }
@@ -522,7 +510,7 @@ mod tests {
 
     #[test]
     fn example_launch_config_parses() {
-        let launch: Launch = toml::from_str(include_str!("../examples/launch/work.toml")).unwrap();
+        let launch: Launch = toml::parse(include_str!("../examples/launch/work.toml")).unwrap();
         assert_eq!(launch.windows.len(), 2);
         assert_eq!(launch.windows[0].tabs.len(), 2);
     }

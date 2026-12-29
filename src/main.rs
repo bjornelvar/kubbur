@@ -13,6 +13,7 @@ mod search;
 mod session;
 mod tab;
 mod tint;
+mod toml;
 mod update;
 mod word;
 

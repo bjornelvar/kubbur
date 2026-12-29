@@ -395,7 +395,7 @@ fn damaged_session_files_are_ignored_or_usable() {
         if let Some(launch) = crate::restore::parse(&text) {
             assert!(launch.windows.iter().all(|w| !w.tabs.is_empty() && w.tabs.iter().all(|t| t.run.is_empty())));
         }
-        let _ = toml::from_str::<crate::config::Launch>(&text);
+        let _ = crate::toml::parse::<crate::config::Launch>(&text);
     }
 }
 

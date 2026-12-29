@@ -35,7 +35,7 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 
 - Joining the 1 KB reads a Mac terminal gives into bigger ones: 2 to 3% slower (17 MB in 130 ms, not 126).
 - Asking before a paste of several lines where there is no bracketed paste: in the way of `cat > file`.
-- Dropping alacritty_terminal's serde feature, bytemuck's derive, memchr, base64, unicode-width:
+- Dropping bytemuck's derive, memchr, base64, unicode-width:
   other crates pull them in anyway.
 - Speed: remembering that no row carries a block tag, to skip searching the scrollback every
   frame (0.8 ms on the Pi): 25 subtle lines for a gain within noise. Also nothing to win from a
