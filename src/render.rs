@@ -411,10 +411,10 @@ mod tests {
         let mut own = |character, font_key| rgba(&rasterizer.get_glyph(GlyphKey { character, font_key, size }).unwrap());
         let folder = own('\u{e5ff}', symbols);
         // `src`, an empty folder, two shapes for prompts of which the text font has the second, and
-        // the Mac's own apple.
+        // on a Mac its own apple.
         let expected = [('\u{e5ff}', folder.clone()), ('\u{f08de}', folder.clone()), ('\u{f115}', folder)]
             .into_iter()
-            .chain([('\u{e0b4}', symbols), ('\u{e0b0}', text), ('a', text), ('\u{f8ff}', text)].map(|(c, font)| (c, own(c, font))));
+            .chain([('\u{e0b4}', symbols), ('\u{e0b0}', text), ('a', text), (if cfg!(target_os = "macos") { '\u{f8ff}' } else { 'b' }, text)].map(|(c, font)| (c, own(c, font))));
         for (c, pixels) in expected {
             let (image, missing) = image(&mut rasterizer, c, text, size).unwrap();
             assert!(!missing && rgba(&image) == pixels, "{c:?}, missing: {missing}");
