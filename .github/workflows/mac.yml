@@ -1,0 +1,53 @@
+# Runs on a Mac of GitHub's, free for a public repository. Tests every push; a tag like v0.9.0 also
+# builds the app and puts it in a draft release, which nobody sees until you publish it.
+name: Mac
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+    paths-ignore: ['**.md']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo test
+        run: |
+          set -o pipefail
+          cargo test --locked 2>&1 | tee test.log || {
+            # Shown on the run's page, and readable without logging in.
+            failed=$(sed -n '/^failures:$/,$p' test.log | head -c 3500)
+            echo "::error title=Tests failed::$(sed 's/%/%25/g' <<<"${failed:-$(tail -40 test.log)}" | awk '{ printf "%s%%0A", $0 }')"
+            exit 1
+          }
+      # That it links and starts with the profile that is published.
+      - run: cargo build --release --locked && target/release/kubbur --print-config >/dev/null
+  release:
+    if: github.ref_type == 'tag'
+    needs: test
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The build number is the number of commits.
+          fetch-depth: 0
+      - name: The tag is the version in Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin && rustup default stable
+      # On a branch by name, which is part of what TERM_PROGRAM_VERSION says.
+      - run: git switch -C main && scripts/bundle.sh --release
+      - run: codesign --verify --strict dist/Kubbur.app && lipo -archs dist/Kubbur.app/Contents/MacOS/kubbur
+      - run: gh release create "$GITHUB_REF_NAME" dist/Kubbur.tar.gz --draft --generate-notes --title "Kubbur ${GITHUB_REF_NAME#v}"
+        env:
+          GH_TOKEN: ${{ github.token }}
