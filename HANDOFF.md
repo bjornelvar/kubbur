@@ -15,7 +15,7 @@ waits for the Mac. Tests (three times), lint for both systems and the bench pass
 | Who | Branch | What |
 | --- | --- | --- |
 | Mac | `fewer-crates` | try it as below, then merge |
-| Mac | `cat-numbers` | then this one, which starts from there |
+| Mac | `mac-action`, then `cat-numbers` | each starts from the one before; as below |
 | Pi | | nothing under way |
 
 ## What is on `fewer-crates`
@@ -36,7 +36,7 @@ Window, memory, idle and output speed did not change.
   It no longer takes a table written as a list, `font = ["Menlo", 13]`, which worked by accident.
 - **`stubs/regex-automata`** has the names that `alacritty_terminal` needs to compile, and nothing that runs.
   A new `alacritty_terminal` may need more names; its `lib.rs` says what to do.
-- **`src/fonts/coretext.rs`** has **never run**, only its types are checked. It is about 230 lines, much of it unsafe,
+- **`src/fonts/coretext.rs`** has only run in the tests, on a Mac of GitHub's. It is about 230 lines, much of it unsafe,
   and gains 6 crates but hardly any time. If it gives trouble, revert that one commit; the others do not need it.
 
 ## Try on the Mac before merging
@@ -51,12 +51,23 @@ Window, memory, idle and output speed did not change.
 5. Zoom, and a display with another scale: text stays sharp.
 6. Time `cargo build --release` from nothing and after touching `main.rs`: 17 and 8 s before.
 
+## What is on `mac-action`
+
+`.github/workflows/mac.yml` runs clippy, the tests and a release build on a Mac of GitHub's at every push. A tag such as
+`v0.9.0` also builds `Kubbur.tar.gz` for both kinds of Mac into a **draft** release, to try and then publish by hand.
+The tag has to be the version in `Cargo.toml`. That part has never run. No dmg: the app is not signed by Apple, so
+macOS would block one that came through a browser. The Pi reads failures from the public API, without logging in.
+
+Its first run was also the first of `src/fonts/coretext.rs`: that links, and its tests pass but for one that expected
+the full stop as Linux rounds it. How text looks (steps 2 to 5 above) still needs your Mac.
+
 ## What is on `cat-numbers`
 
-One change: `cat FILE` typed at the prompt has line numbers, and colours if `bat` is installed (`_kubbur_cat` in
-`shell/kubbur.zsh`). The numbers are private characters that `src/tab.rs` draws as pale digits and that copying leaves
-out as it does icons. Tried on the Pi with the real `bat` 0.25 and with the `awk` that macOS has its own from; not on a
-Mac. If CoreText is reverted, nothing here needs it. It is something new to use, so raise the version when it is merged.
+- `cat FILE` typed at the prompt has line numbers. The shell (`_kubbur_cat`) marks where the file begins and how many
+  lines it has, and `src/numbers.rs` puts them in as private characters that are drawn as pale digits and not copied.
+- `cat` and `less` have colours if `bat` is installed; `grep`, `diff` and `man` always.
+
+Tried on the Pi with the real programs, Linux's, not the Mac's. Raise the version when it is merged.
 
 ## Next, if wanted
 

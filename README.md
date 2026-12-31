@@ -78,10 +78,16 @@ If you list files with [eza](https://eza.rocks), folders have an icon with `--ic
 are left out. In a git repository, what git ignores is paler. A theme or an `eza` function of your own
 turns that off.
 
-`cat FILE` shows line numbers, and colours too if you have [bat](https://github.com/sharkdp/bat)
-(`brew install bat`; `BAT_THEME` picks others than the terminal's own). The numbers are never copied. With
-an option, in a pipe or a script, for binary files and those over 1 MB, it is the plain `cat`, as is
-`command cat FILE`. An alias or function of your own named `cat` turns this off: `alias cat='command cat'`.
+Some commands look better than usual when you type them on this Mac (not over ssh):
+
+- `cat FILE` has line numbers, which are never copied, and colours if you have [bat](https://github.com/sharkdp/bat)
+  (`brew install bat`; `BAT_THEME` picks others than the terminal's own). With an option, in a pipe or a script,
+  for binary files and those over 1 MB, it is the plain `cat`.
+- `less` ends by itself if all fits on the screen, and has the colours of `bat` too, but not for `.log` files.
+- `grep`, `diff` and `man` have colours.
+
+`command cat FILE` is the plain one, once. An alias or function of your own with one of these names turns
+Kubbur's off: `alias cat='command cat'`.
 
 While `ssh` runs, the window has a background of its own for that machine, always the same one. The
 name picks from 12 colours, and hosts in `~/.ssh/config` do not share one until there are more than
@@ -149,6 +155,7 @@ draws when something changes.
 - `src/osc.rs`: picks those marks out of the output stream.
 - `src/blocks.rs`: tags prompt cells with a block id. The tag lives in the grid, so
   blocks stay correct through scrolling and resizing.
+- `src/numbers.rs`: the line numbers of `cat`.
 - `src/session.rs`: PTY and its threads. `src/tab.rs`: one window's input and drawing.
 - `src/restore.rs`: the saved tabs. `src/toml.rs`: reads the config files. `src/render.rs`: glyph atlas and drawing.
   `src/fonts/`: CoreText and crossfont backends. `src/gpu/`: Metal and wgpu backends. `src/mac.rs`: native window tabs.

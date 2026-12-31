@@ -265,6 +265,51 @@ _kubbur_is_text() {
   [[ "$start" != *$'\0'* ]]
 }
 
+# --- colours ---------------------------------------------------------------
+
+# The diff of older Macs cannot colour.
+_kubbur_diff() {
+  emulate -L zsh
+  if [[ -t 1 ]] && command diff --color=always /dev/null /dev/null &>/dev/null; then
+    command diff --color=always "$@"
+  else
+    command diff "$@"
+  fi
+}
+
+# What less makes of bold (headings, options) and underlined text (arguments).
+_kubbur_man() {
+  emulate -L zsh
+  if [[ -z "$LESS_TERMCAP_md$LESS_TERMCAP_us" ]]; then
+    local -x LESS_TERMCAP_md=$'\e[1;34m' LESS_TERMCAP_me=$'\e[0m' LESS_TERMCAP_us=$'\e[4;36m' LESS_TERMCAP_ue=$'\e[0m'
+    # groff has bold and underlined text of its own, that less would not know.
+    local -x GROFF_NO_SGR=1
+  fi
+  command man "$@"
+}
+
+# Shows colours, ends by itself if all fits on the screen, and colours text files if bat is installed.
+# Not logs, nor with +F: less cannot wait for more of what comes through bat.
+_kubbur_less() {
+  emulate -L zsh
+  local word text=0
+  local -x LESS="${LESS--FR}"
+  if [[ -t 1 && -z "$LESSOPEN" ]] && (( $+commands[bat] )); then
+    for word in "$@"; do
+      [[ "$word" == [-+]* && "$word" != +F* ]] && continue
+      [[ "$word" != *.log ]] && _kubbur_is_text "$word" && text=1 && continue
+      text=0
+      break
+    done
+  fi
+  if (( text )); then
+    local -x BAT_THEME="${BAT_THEME:-ansi}" LESSOPEN="|bat $_kubbur_bat -- %s"
+    command less -R "$@"
+  else
+    command less "$@"
+  fi
+}
+
 # --- ssh -------------------------------------------------------------------
 
 # Interactive logins get this same integration on the other end. Anything else
@@ -343,7 +388,11 @@ _kubbur_setup() {
   fi
   # [local]
   (( $+commands[eza] && ! $+functions[eza] )) && functions[eza]='_kubbur_eza "$@"'
-  (( $+functions[cat] )) || functions[cat]='_kubbur_cat "$@"'
+  local name
+  for name in cat diff man less; do
+    (( $+functions[$name] )) || functions[$name]="_kubbur_$name \"\$@\""
+  done
+  (( $+functions[grep] )) || functions[grep]='command grep --color=auto "$@"'
   # [end]
   (exit $code)
   _kubbur_precmd

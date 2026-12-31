@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::cell::Cell;
 
 use super::*;
 use crate::blocks::{block_at, copy_text, neighbour, output_text, range};
@@ -756,6 +757,46 @@ show() { cat "a b.rs" }"#;
     };
     assert_eq!(bare(11, "cat 'a b.rs'"), format!("ansi {bat} a b.rs"));
     assert_eq!(bare(12, "BAT_THEME=mine cat empty"), format!("mine {bat} empty"));
+}
+
+#[test]
+fn grep_diff_man_and_less_have_colours() {
+    // A man and a less that say what they were given.
+    let rc = r#"path=(/usr/bin /bin); mkdir -p ~/bin
+print -r -- '#!/bin/sh
+echo "$* ${LESS_TERMCAP_md:+coloured}"' > ~/bin/man
+print -r -- '#!/bin/sh
+echo "$LESS|$LESSOPEN|$*"' > ~/bin/less; chmod +x ~/bin/*
+print -l one two > a; print -l one 2 > b; print x > "c d.log"; mkdir -p dir; unset LESS LESSOPEN
+rm -f ~/bin/bat; path=(~/bin $path)"#;
+    let shell = Shell::start("colours", rc, "", &[]);
+    shell.wait_prompt(0);
+    let run = |id: u64, line: &str| {
+        shell.run(line, id + 1);
+        output_text(&shell.session.state.lock().term, id).unwrap()
+    };
+    let coloured = |id: u64| {
+        let state = shell.session.state.lock();
+        let r = range(&state.term, id).unwrap();
+        let row = |l| (0..SIZE.columns).any(|c| state.term.grid()[Line(l)][Column(c)].fg != Cell::default().fg);
+        (r.output.0..=r.end.0).any(row)
+    };
+    assert_eq!(run(0, "grep w a"), "two");
+    assert!(coloured(0));
+    assert_eq!(run(1, "diff a b"), "2c2\n< two\n---\n> 2");
+    assert!(coloured(1) && command(&shell, 1).1 == Some(1));
+    // Nothing of that goes into a pipe.
+    assert_eq!(run(2, "grep w a | cat -v; diff a b | cat -v"), "two\n2c2\n< two\n---\n> 2");
+    assert_eq!(run(3, "man ls"), "ls coloured");
+    assert_eq!(run(4, "less -N a"), "-FR||-N a");
+    assert_eq!(run(5, "LESS=-X less a"), "-X||a");
+    shell.run("clear; ln -s /usr/bin/true ~/bin/bat; rehash", 7);
+    let bat = "|bat --color=always --style=plain --paging=never --wrap=never --tabs=0 -- %s|";
+    assert_eq!(run(7, "less -N a b"), format!("-FR|{bat}-R -N a b"));
+    for (id, given) in (8..).zip(["+F a", "a nope", "dir", "'c d.log'", "-N", "a | cat"]) {
+        assert_eq!(run(id, &format!("less {given}")), format!("-FR||{}", given.replace('\'', "").replace(" | cat", "")));
+    }
+    assert_eq!(run(14, "LESSOPEN=mine less a"), "-FR|mine|a");
 }
 
 #[test]
