@@ -9,42 +9,49 @@ Where the work stands, for whoever picks it up next, on the Mac or on the Raspbe
 
 ## Now (2026-12-31)
 
-`main` is 0.9.0, published. `fewer-crates`, `mac-action` and `cat-numbers` are
-merged into it and can be deleted. Nobody has anything under way.
+`main` is 0.9.0, published. `fewer-crates`, `mac-action` and `cat-numbers` are merged into it and can be deleted.
 
 | Who | Branch | What |
 | --- | --- | --- |
-| Mac | | nothing under way |
+| Mac | `zero-crates` | try it by hand, then merge it and publish 0.10.0 |
 | Pi | | nothing under way |
 
-## What is new in 0.9.0
+## `zero-crates`: no crates at all
 
-- **Line numbers for `cat`**, and colours for `cat`, `less`, `grep`, `diff` and `man`: `src/numbers.rs`, `shell/kubbur.zsh`.
-  An alias of your own turns Kubbur's off. That is why `cat` had no numbers on the Mac at first: `~/.aliases` made it `bat`.
-- **59 crates, not 76.** `src/toml.rs` reads the config, `stubs/regex-automata` stands in for a crate that nothing uses (a new
-  `alacritty_terminal` may need more names; its `lib.rs` says what to do), and `src/fonts/coretext.rs` draws the glyphs.
-  On the Mac a release build takes 14 s from nothing, not 19, and 8 s after touching `main.rs`, not 9.
-- **GitHub tests every push on a Mac**: `.github/workflows/mac.yml`. A run that fails without any step never got a Mac.
+59 crates in the Mac build are now none, and the same on Linux. What took their place, one commit each:
 
-Tried on the Mac: `look.sh` gives the same pictures to the pixel with crossfont and with CoreText, in every theme, on a
-screen of normal resolution. Menlo, a font that does not exist, zoom, `cat`, the colours, a mistake in the config and
-tabs after a restart are fine too. Not confirmed: that text is sharp on a Retina screen. If CoreText gives trouble,
-revert 899870c alone; the rest does not need it.
+| Was | Is |
+| --- | --- |
+| `alacritty_terminal`, `vte`, `unicode-width` | `src/term/` |
+| `polling`, `rustix`, `libc` and the like | `src/pty.rs`, `src/sys.rs` |
+| `objc2` and its frameworks, `block2` | `src/objc.rs`: `msg![object, c"doThis:", argument]` |
+| `winit` | `src/window/` |
+| `wgpu`, `arboard`, `crossfont`, only on Linux | `src/gpu/soft.rs`, `src/window/x11.rs`, `src/fonts/freetype.rs` |
+| `base64`, `memchr`, `log`, `bitflags` | a few lines each |
+
+- `msg!` cannot check what it is given: the types have to be those in Apple's documentation, and a number is
+  written with its type. Structs over 16 bytes come back another way on Intel; `objc::send` sees to it.
+- Checked against the old crates before they went: the width of every character, the terminal with random input
+  side by side, 16,400 pictures of characters on Linux. Then 4000 more seeds of `src/session/fuzz.rs`.
+- On the Pi: `cat` of 14 MB takes 1.4 s, not 2.4; memory at the start 10 MB, not 106 (most of that was
+  the Vulkan driver, which the Mac never had); the binary 0.9 MB, not 5.1.
+- New: text from the emoji window is typed. `winit` lost it.
+
+The windows are being driven on GitHub's Mac (branch `mac-try`: typing, dead keys, clipboard, mouse, tabs, quitting,
+restoring). Its result is not in yet.
+
+**Not tried: a person at a Mac.** The list is "Try on the Mac: no crates" in `docs/NOTES.md`. Typing with an Icelandic
+layout, dragging tabs, the trackpad and a Retina screen matter most.
 
 ## Publishing
 
 By hand as in `CLAUDE.md`, or push a tag such as `v0.9.0`, which has to be the version in `Cargo.toml`: GitHub then builds
-`Kubbur.tar.gz` for both kinds of Mac into a **draft** release, in about three minutes. 0.9.0 was the first made that way.
+`Kubbur.tar.gz` for both kinds of Mac into a **draft** release, in about three minutes.
 What is new has to be written into the draft by hand. Then publish it.
-
-## Next, if wanted
-
-- `winit` 0.31, when it is no longer a beta: 59 to 47 crates, and nothing is built in two versions any more. It
-  and the crates it brings are 25 of the 59 now, and the largest part of the build after Kubbur itself.
 
 ## Open
 
 - Notifications: macOS accepts and delivers them, seen in its log. The banner itself has not been seen, as Do Not
-  Disturb was on.
+  Disturb was on. The call is now our own too.
 - Five ssh tests skip themselves on the Mac, whose bash is too old. They run in the container.
 - What else to try by hand on the Mac is in `docs/NOTES.md`.
