@@ -9,12 +9,12 @@ Where the work stands, for whoever picks it up next, on the Mac or on the Raspbe
 
 ## Now (2026-12-31)
 
-`main` is 0.9.0, not published yet; the newest release is 0.8.0. `fewer-crates`, `mac-action` and `cat-numbers` are
+`main` is 0.9.0, published. `fewer-crates`, `mac-action` and `cat-numbers` are
 merged into it and can be deleted. Nobody has anything under way.
 
 | Who | Branch | What |
 | --- | --- | --- |
-| Mac | `main` | publish 0.9.0, as below |
+| Mac | | nothing under way |
 | Pi | | nothing under way |
 
 ## What is new in 0.9.0
@@ -31,10 +31,11 @@ screen of normal resolution. Menlo, a font that does not exist, zoom, `cat`, the
 tabs after a restart are fine too. Not confirmed: that text is sharp on a Retina screen. If CoreText gives trouble,
 revert 899870c alone; the rest does not need it.
 
-## Publishing 0.9.0
+## Publishing
 
-By hand as in `CLAUDE.md`, or push the tag `v0.9.0`: GitHub then builds `Kubbur.tar.gz` for both kinds of Mac into a **draft**
-release, to try and then publish by hand. The tag has to be the version in `Cargo.toml`. That part has never run.
+By hand as in `CLAUDE.md`, or push a tag such as `v0.9.0`, which has to be the version in `Cargo.toml`: GitHub then builds
+`Kubbur.tar.gz` for both kinds of Mac into a **draft** release, in about three minutes. 0.9.0 was the first made that way.
+What is new has to be written into the draft by hand. Then publish it.
 
 ## Next, if wanted
 
