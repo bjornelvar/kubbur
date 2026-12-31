@@ -39,11 +39,6 @@ pub struct Image {
     pub missing: bool,
 }
 
-/// White with the average of three bytes a pixel as its alpha.
-fn mask(r: u8, g: u8, b: u8) -> [u8; 4] {
-    [255, 255, 255, ((r as u16 + g as u16 + b as u16) / 3) as u8]
-}
-
 #[cfg(test)]
 pub mod tests {
     use super::*;

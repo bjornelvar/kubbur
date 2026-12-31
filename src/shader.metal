@@ -1,4 +1,4 @@
-// The Metal version of shader.wgsl, from naga's translation of it (what wgpu ran before).
+// How a frame is drawn on the Mac. src/gpu/soft.rs does the same on Linux.
 // Quads are drawn as 4-vertex triangle strips, one instance each; the quad arrives as
 // vertex attributes (see the vertex descriptor in gpu/metal.rs), the window size as bytes.
 #include <metal_stdlib>

@@ -3,10 +3,15 @@
 use std::ffi::c_void;
 use std::ptr::{NonNull, null, null_mut};
 
-use super::{Face, Image, Measures, mask};
+use super::{Face, Image, Measures};
 use crate::objc::{Point, Rect, Size, string};
 
 type Raw = *const c_void;
+
+/// White with the average of three bytes a pixel as its alpha.
+fn mask(r: u8, g: u8, b: u8) -> [u8; 4] {
+    [255, 255, 255, ((r as u16 + g as u16 + b as u16) / 3) as u8]
+}
 
 /// Something of CoreFoundation's, CoreText's or CoreGraphics', let go of when this is dropped.
 /// What those with Create or Copy in their name return is ours.

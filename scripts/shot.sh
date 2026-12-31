@@ -3,7 +3,7 @@
 # Usage (inside the dev container): scripts/shot.sh SCENARIO_FILE
 # The scenario is a bash script with these helpers available.
 trap "kill \$(jobs -p) 2>/dev/null" EXIT
-export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 KUBBUR=${KUBBUR:-/target/debug/kubbur}
+export DISPLAY=:99 KUBBUR=${KUBBUR:-/target/debug/kubbur}
 Xvfb :99 -screen 0 1400x900x24 >/dev/null 2>&1 &
 sleep 1; openbox >/dev/null 2>&1 & sleep 0.5
 start() { "$KUBBUR" "$@" & APP=$!; sleep "${WAIT:-3}"; }
