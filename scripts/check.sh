@@ -11,7 +11,7 @@ step() { local name=$1; shift; if out=$("$@" 2>&1); then echo "ok    $name"; els
 touch src/main.rs
 for i in 1 2 3; do step "tests, run $i" cargo test; done
 step "lint, Linux" cargo clippy --all-targets -- -D warnings
-step "lint, macOS" cargo clippy --target aarch64-apple-darwin -- -D warnings
+step "lint, macOS" cargo clippy --target aarch64-apple-darwin --all-targets -- -D warnings
 echo "crates in the Mac build: $(cargo tree --target aarch64-apple-darwin -e normal --prefix none --format '{p}' | sed 's/ (\*)//' | sort -u | wc -l)"
 if [[ $1 == bench && $fail == 0 ]]; then
   step "release build" cargo build --release

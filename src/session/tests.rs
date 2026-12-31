@@ -668,7 +668,7 @@ fn the_login_shell_starts_quietly_below_the_greeting() {
     let home = std::env::temp_dir().join(format!("kubbur-test-{}-login", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(home.join(".zshrc"), "PS1='%% '\n").unwrap();
-    let Some((program, args)) = login_shell() else { return };
+    let (program, args) = login_shell();
     config.shell.program = "/usr/bin/env".into();
     config.shell.args = [format!("ZDOTDIR={}", home.display()), program].into_iter().chain(args).collect();
     let spawn = Spawn { size: SIZE, cell: (8, 16), dir: Some(home), run: Vec::new(), greeting: Some("halló\r\n".into()) };
