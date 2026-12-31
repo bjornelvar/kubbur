@@ -36,7 +36,7 @@ says what was tried and dropped, and why.
 ## Rules
 
 - One commit per change. A bug fix comes with a test that failed before it, where it can be tested.
-- No new dependencies; removing one is welcome when what replaces it is small and clear.
+- No crates, on the Mac or on Linux. What the system comes with is called directly (`src/sys.rs`, `src/objc.rs`).
 - Release builds abort on a panic, which closes every tab: nothing a program prints, and no
   window size, may cause one. `src/session/fuzz.rs` tests that.
 - Shell integration runs in the user's own shell: never change their options, and keep the ssh

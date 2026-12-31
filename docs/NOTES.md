@@ -10,7 +10,7 @@ only the one-line Cmd+I lookup; nothing more of it.
 
 - `scripts/check.sh` passes; `scripts/check.sh bench` for anything touching drawing,
   parsing, startup or dependencies, with results not noticeably worse.
-- No new dependencies. Removing one is worth it when what replaces it is small and clear.
+- No crates.
 - A bug fix comes with a test that failed before it. Release builds abort on a panic, which
   closes every tab, so nothing a program prints may cause one (`src/session/fuzz.rs`;
   set `KUBBUR_FUZZ_SEEDS` for a longer run).
@@ -18,12 +18,13 @@ only the one-line Cmd+I lookup; nothing more of it.
   list what to try below.
 
 Measured on the Pi with software rendering, so only for comparison: window after about
-90 to 120 ms, idle CPU 0, memory 106 MB at start and 137 MB after output, `cat` of 14 MB in
-2.2 to 2.4 s, 59 crates in the Mac build. One run differs from the next by up to 5%, so run two
+35 to 65 ms, idle CPU 0, memory 10 MB at start and 36 MB after output, `cat` of 14 MB in
+1.3 to 1.4 s, the Linux binary 0.9 MB. (With crates, drawing through Vulkan on the CPU: 90 to 120 ms, 106 and 137 MB,
+2.2 to 2.4 s, 5.1 MB.) One run differs from the next by up to 5%, so run two
 builds in turn, a few times, before believing a difference.
 
-The Pi's kernel ignores `mem_limit` in `compose.yaml` (it has no memory control group). A Linux release
-build from nothing can use up its memory and slow down all that runs there: use `CARGO_BUILD_JOBS=1`.
+The Pi's kernel ignores `mem_limit` in `compose.yaml` (it has no memory control group). Do not run
+two builds or fuzz runs at once there.
 
 `KubburSymbols-Regular.ttf` is Symbols Nerd Font 3.5.1 cut down with fontTools to U+E0B4 to U+E0D7 and the
 folder, U+E5FF, and renamed: 15 KB in place of 2.5 MB. `image` in `src/render.rs` has the list of
@@ -42,8 +43,6 @@ window gets wider or narrower, now somewhere in the line. Copying leaves it out.
 
 - Joining the 1 KB reads a Mac terminal gives into bigger ones: 2 to 3% slower (17 MB in 130 ms, not 126).
 - Asking before a paste of several lines where there is no bracketed paste: in the way of `cat > file`.
-- Dropping bytemuck's derive, memchr, base64, unicode-width:
-  other crates pull them in anyway.
 - Speed: remembering that no row carries a block tag, to skip searching the scrollback every
   frame (0.8 ms on the Pi): 25 subtle lines for a gain within noise. Also nothing to win from a
   frame cap (vsync does it), copying cells out of the lock, bigger reads or one drawing pass.
@@ -54,12 +53,22 @@ window gets wider or narrower, now somewhere in the line. Copying leaves it out.
 
 - `lto = "off"`: a release build after touching `main.rs` in 14.5 s, not 19.5 (on the Pi), and a binary 2.5%
   smaller, but output maybe 1% slower. Debug builds are the ones we wait for, and they take under a second.
-- Stand-ins like the one for `regex-automata` for `polling` and `tracing`, which Kubbur hardly uses either: each
-  builds in half a second, next to others.
-- `winit` 0.31, for now: only a beta (0.31.0-beta.5), with other calls. It uses the same `objc2` as Kubbur, which
-  would take the Mac build from 59 to 47 crates, with nothing built in two versions and no `syn`.
 
 - `cat` numbered by `awk` in the shell: long lines went on below the numbers, and tabs needed them 8 wide.
+
+## Try on the Mac: no crates
+
+Everything between Kubbur and macOS is new since 0.9.0: windows and keys (`src/window/appkit.rs`), the bridge
+(`src/objc.rs`), the terminal (`src/term/`). What to look at:
+
+- Typing with your own keyboard layout: á, é, ð, þ, dead keys, what Option writes, holding a key down, the emoji
+  window (Ctrl+Cmd+Space), another input method if you use one.
+- A trackpad: scrolling is smooth, goes on by itself after a flick and stops at the end.
+- Tabs: drag one out into a window, back in, and in another order. Full screen in and out, with tabs.
+- Drop a file from Finder on a window: its path is typed.
+- Sleep and wake, another display plugged in and out, a light and a dark system.
+- Cmd+Q from the menu and from the Dock, with several windows: all tabs come back. Logging out is not held up.
+- `vim`, `less`, `htop`, `fzf`, Claude Code, tmux over ssh: they draw right, also after resizing.
 
 ## Try on the Mac
 
@@ -76,7 +85,7 @@ window gets wider or narrower, now somewhere in the line. Copying leaves it out.
 - option_as_alt = "left" or "right" with an Icelandic layout: the other Option still composes @ | { } [ ] without ESC. Edit the config while running: open windows follow at once.
 - Cmd+click a URL inside another URL (`?r=https://b.com`), on both parts; Cmd+click in `vim` with mouse on, no stray release.
 - Move a window to a display with another scale: `stty size` fine and `printf '\e[14t'` (pixel size) follows.
-- Copy and paste in a Mac build now use NSPasteboard instead of arboard: copy with Cmd+C (a block and a selection), paste with Cmd+V (including text with á, þ, emoji and a multi-line paste), and OSC 52 (`printf '\e]52;c;%s\a' "$(printf hi | base64)"` then Cmd+V elsewhere). Empty or non-text clipboard: Cmd+V does nothing at the prompt.
+- Copy and paste: copy with Cmd+C (a block and a selection), paste with Cmd+V (including text with á, þ, emoji and a multi-line paste), and OSC 52 (`printf '\e]52;c;%s\a' "$(printf hi | base64)"` then Cmd+V elsewhere). Empty or non-text clipboard: Cmd+V does nothing at the prompt.
 - Cmd+V in Claude Code with a picture on the clipboard adds the picture (it gets an empty paste, as from other terminals).
 - OSC 52 only counts from the tab in use: `sleep 3; printf '\e]52;c;%s\a' "$(printf hidden | base64)"`, go to another tab before it ends, Cmd+V there: still what you copied before.
 - The app is signed with the hardened runtime: it starts and draws, and `osascript -e 'tell application "Finder" to get name of home'` in a tab works or asks first. If it is refused, the app needs the apple-events entitlement.
@@ -85,7 +94,7 @@ window gets wider or narrower, now somewhere in the line. Copying leaves it out.
 - Option+Right takes one word of the grey suggestion, also with `option_as_alt = "none"` (it sends ESC f); with no suggestion it moves a word. Try a path with your own WORDCHARS.
 - Cmd+P lists `Host` names from ~/.ssh/config after the launch configs; choosing one opens a tab titled `ssh HOST` with blocks working. Add a host while Kubbur runs: it shows at the next Cmd+P.
 - Cmd+Shift+T after the close button and `exit` (Cmd+W is confirmed): the tab comes back in the same window, same folder and fixed title. After Cmd+Q and a restart it does not (the list is not saved).
-- Window menu (after winit's own): Minimize (Cmd+M), Zoom, Enter Full Screen (Ctrl+Cmd+F) work; AppKit adds the window list and its tab items once, none doubled. Ctrl+Tab and Cmd+Shift+[ ] still switch tabs; Cmd+` still cycles windows.
+- Window menu: Minimize (Cmd+M), Zoom, Enter Full Screen (Ctrl+Cmd+F) work; AppKit adds the window list and its tab items once, none doubled. Ctrl+Tab and Cmd+Shift+[ ] still switch tabs; Cmd+` still cycles windows.
 - Cmd+, opens ~/.config/kubbur/config.toml in the default text editor; with the file gone it is created from the defaults first, and an existing one is never touched.
 - Option+forward-delete (fn+Option+Backspace) deletes the word after the cursor in zsh.
 - Cmd+Shift+W with three tabs closes all; with a command running in any of them it asks once ("Close again"), then ends them. Cmd+Shift+T brings the tabs back one by one.
@@ -95,12 +104,10 @@ window gets wider or narrower, now somewhere in the line. Copying leaves it out.
 
 ## Try on the Mac: Metal
 
-There is no wgpu in the Mac build; `src/gpu/metal.rs` draws with Metal directly. Run a debug
-build once (`cargo run`): objc2 then checks every message signature against the runtime and
-panics on a wrong one. For the release profile: `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo run --release`.
+`src/gpu/metal.rs` draws with Metal directly.
 
 - Text sharpness and colours: glyph edges, bold, grey text, the cursor, selection and block
-  highlights. To compare, build commit 4cce59b, the last one with wgpu.
+  highlights. To compare, build 0.9.0, the last one with crates.
 - Emoji and other colour glyphs; box drawing and block elements (`printf '\u2580\u2584\u2588\u2591\u2592\u2593\n'`).
 - Resizing by dragging an edge, fast and slow: no stretched text, no flicker, no black strips;
   also zooming (Cmd+- and Cmd+=) and full screen in and out.

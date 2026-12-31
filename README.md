@@ -146,9 +146,9 @@ with a DIR or `--launch` leaves the saved tabs alone.
 
 ## How it works
 
-`alacritty_terminal` does the emulation, CoreText rasterises glyphs and Metal draws them
-in one draw call (`crossfont` and `wgpu` on Linux, which exists only for testing). It only
-draws when something changes.
+Rust's standard library and what macOS comes with, no crates. CoreText rasterises the glyphs, Metal draws them
+in one draw call, and nothing is drawn unless something changes. The Linux build exists only for testing: Xlib,
+FreeType and the CPU.
 
 - `shell/`: zsh integration, loaded through `ZDOTDIR` so no dotfile is touched. It
   marks prompts and commands with OSC 133. `remote.sh` and `kubbur.bash` are the ssh side.
@@ -156,9 +156,12 @@ draws when something changes.
 - `src/blocks.rs`: tags prompt cells with a block id. The tag lives in the grid, so
   blocks stay correct through scrolling and resizing.
 - `src/numbers.rs`: the line numbers of `cat`.
-- `src/session.rs`: PTY and its threads. `src/tab.rs`: one window's input and drawing.
+- `src/term/`: the terminal itself: what the escape sequences do to the grid and its scrollback.
+- `src/session.rs`: the program in a tab and its threads. `src/pty.rs`, `src/sys.rs`: the C calls for that.
+- `src/tab.rs`: one window's input and drawing. `src/window/`: windows, keys and the mouse, for AppKit and Xlib.
 - `src/restore.rs`: the saved tabs. `src/toml.rs`: reads the config files. `src/render.rs`: glyph atlas and drawing.
-  `src/fonts/`: CoreText and crossfont backends. `src/gpu/`: Metal and wgpu backends. `src/mac.rs`: native window tabs.
+  `src/fonts/`: CoreText and FreeType. `src/gpu/`: Metal, and the CPU on Linux.
+- `src/objc.rs`: how AppKit and Metal are called. `src/mac.rs`: native tabs, menus, the clipboard, notifications.
 
 Blocks and suggestions need zsh on the Mac.
 
@@ -194,6 +197,8 @@ The container runs a Linux build. It has no native tabs; each tab is a window.
 MIT, see [LICENSE](LICENSE). Two fonts come along: JetBrains Mono, under the
 [Open Font License](assets/fonts/OFL.txt), and a folder and the shapes prompts are
 built from, out of Symbols Nerd Font, under [MIT](assets/fonts/NerdFonts-LICENSE.txt).
+
+Parts of the code follow libraries that Kubbur used to be built with. They are listed in [docs/CREDITS.md](docs/CREDITS.md).
 
 Most pronunciations of the words of the day are from two dictionaries under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), changed only in notation: the

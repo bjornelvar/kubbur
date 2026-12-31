@@ -21,7 +21,7 @@ else
   build=0
   export KUBBUR_VERSION="$version"
 fi
-# --locked: exactly the crates this was tested with.
+# --locked: stops if Cargo.lock does not say the same as Cargo.toml.
 target=${CARGO_TARGET_DIR:-target}
 if [[ "${1:-}" == --release ]]; then
   # Without the paths of the Mac it was built on.
@@ -37,7 +37,7 @@ if [[ "${1:-}" == --release ]]; then
 else
   cp "$target/release/kubbur" "$app/Contents/MacOS/"
 fi
-cp -R assets/fonts assets/Kubbur.icns LICENSE "$app/Contents/Resources/"
+cp -R assets/fonts assets/Kubbur.icns LICENSE docs/CREDITS.md docs/LICENSE-APACHE "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
