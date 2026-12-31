@@ -19,9 +19,10 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
       - run: cargo clippy --locked --all-targets -- -D warnings
-      # What the tests start as a login shell, and a Mac's own since 2019.
-      - run: sudo chsh -s /bin/zsh "$USER"
       - name: cargo test
+        env:
+          # What a test starts as your login shell. Here it would be bash.
+          SHELL: /bin/zsh
         run: |
           set -o pipefail
           cargo test --locked 2>&1 | tee test.log || {
