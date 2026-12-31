@@ -421,20 +421,19 @@ fn replies_from_the_ask_tool_become_one_safe_line() {
 
 #[test]
 fn any_key_encodes_or_is_ignored() {
-    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    use crate::window::{Key, Mods, NamedKey};
     const NAMED: &[NamedKey] = &[
         NamedKey::ArrowLeft, NamedKey::ArrowUp, NamedKey::Home, NamedKey::End, NamedKey::Insert, NamedKey::Delete, NamedKey::PageUp,
-        NamedKey::F1, NamedKey::F4, NamedKey::F5, NamedKey::F12, NamedKey::F24, NamedKey::Enter, NamedKey::Tab, NamedKey::Backspace,
-        NamedKey::Escape, NamedKey::Space, NamedKey::Shift, NamedKey::Control, NamedKey::Alt, NamedKey::Super,
-        NamedKey::Copy, NamedKey::MediaPlay,
+        NamedKey::F(1), NamedKey::F(4), NamedKey::F(5), NamedKey::F(12), NamedKey::F(20), NamedKey::Enter, NamedKey::Tab, NamedKey::Backspace,
+        NamedKey::Escape, NamedKey::Space,
     ];
     const TEXT: &[&str] = &["", "a", "é", "漢", "\x1b", "\u{0}", "😀", "ab", "\n", "\x7f", "\u{f700}", "\u{301}", "@", "?", "2", "[", "-"];
     for seed in 0..seeds(5000) {
         let mut rng = Rng(seed + 1);
         let key = if rng.below(2) == 0 { Key::Named(*rng.pick(NAMED)) } else { Key::Character((*rng.pick(TEXT)).into()) };
         let text = (rng.below(2) == 0).then(|| *rng.pick(TEXT));
-        let mut mods = ModifiersState::empty();
-        for flag in [ModifiersState::SHIFT, ModifiersState::CONTROL, ModifiersState::ALT, ModifiersState::SUPER] {
+        let mut mods = Mods::empty();
+        for flag in [Mods::SHIFT, Mods::CONTROL, Mods::ALT, Mods::SUPER] {
             if rng.below(2) == 0 {
                 mods |= flag;
             }

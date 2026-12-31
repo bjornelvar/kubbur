@@ -6,15 +6,8 @@ rust-version = "1.88"
 description = "A small, fast macOS terminal with command blocks"
 license = "MIT"
 
-[dependencies]
-winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
-
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-arboard = { version = "3", default-features = false }
-bytemuck = { version = "1", features = ["derive"] }
 crossfont = "0.9"
-wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan"] }
-winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11"] }
 
 [profile.release]
 opt-level = 3

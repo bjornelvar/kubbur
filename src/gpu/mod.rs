@@ -1,5 +1,5 @@
-//! The part of drawing that talks to a GPU API. Two backends with the same methods, chosen
-//! by target: Metal directly on the Mac, wgpu elsewhere (so the app can be tested on Linux).
+//! The part of drawing that talks to the GPU. Two backends with the same methods, chosen
+//! by target: Metal on the Mac, and elsewhere the CPU does it (so the app can be tested on Linux).
 //!
 //! - `Gpu::new(window, atlas) -> (Gpu, Target)`: the device and the first window's target.
 //! - `add_window(window) -> Target`, `resize(target, w, h)`.
@@ -7,7 +7,7 @@
 //! - `atlas(size)`: replace the atlas with an empty one. The old one stays alive for frames
 //!   still using it, so a reset never rewrites pixels the GPU may be reading.
 //! - `upload(x, y, w, h, rgba)`: pixels of one glyph, always into space not used since `atlas`.
-//! - `present(target, window, quads, clear) -> bool`: false when it should be tried again.
+//! - `present(target, quads, clear) -> bool`: false when it should be tried again.
 
 #[cfg(target_os = "macos")]
 mod metal;
@@ -15,14 +15,13 @@ mod metal;
 pub use metal::{Gpu, Target};
 
 #[cfg(not(target_os = "macos"))]
-mod wgpu;
+mod soft;
 #[cfg(not(target_os = "macos"))]
-pub use self::wgpu::{Gpu, Target};
+pub use soft::{Gpu, Target};
 
-/// One rectangle, the shader's instance data. Its layout is the vertex layout of both backends.
+/// One rectangle, the shader's instance data. Its layout is the vertex layout in metal.rs.
 #[repr(C)]
 #[derive(Clone, Copy)]
-#[cfg_attr(not(target_os = "macos"), derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct Quad {
     pub pos: [f32; 2],
     pub size: [f32; 2],

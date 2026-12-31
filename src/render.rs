@@ -1,15 +1,13 @@
 //! Drawing: fonts, the glyph atlas and the quads of a frame. The GPU itself is in `gpu`.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-
-use winit::window::Window;
 
 use crate::config::{Font, Rgb};
 pub use crate::fonts::Face;
 use crate::fonts::{FontId, Fonts, Image};
 use crate::gpu::{Gpu, Quad};
 pub use crate::gpu::Target;
+use crate::window::Window;
 
 const ATLAS: u32 = 1024;
 /// The atlas doubles when a screenful does not fit, up to this or what the GPU allows.
@@ -79,7 +77,7 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(window: &Arc<Window>, font: Font) -> Result<(Self, Target), String> {
+    pub fn new(window: &Window, font: Font) -> Result<(Self, Target), String> {
         let (gpu, target) = Gpu::new(window, ATLAS)?;
         let max_atlas = MAX_ATLAS.min(gpu.max_texture()).max(ATLAS);
         let renderer = Self {
@@ -96,7 +94,7 @@ impl Renderer {
         Ok((renderer, target))
     }
 
-    pub fn add_window(&self, window: &Arc<Window>) -> Result<Target, String> {
+    pub fn add_window(&self, window: &Window) -> Result<Target, String> {
         self.gpu.add_window(window)
     }
 
@@ -270,8 +268,8 @@ impl Renderer {
     }
 
     /// Returns false when the frame could not be shown and should be tried again.
-    pub fn present(&mut self, target: &mut Target, window: &Arc<Window>, frame: &Frame) -> bool {
-        self.gpu.present(target, window, &frame.quads, frame.background)
+    pub fn present(&mut self, target: &mut Target, frame: &Frame) -> bool {
+        self.gpu.present(target, &frame.quads, frame.background)
     }
 }
 

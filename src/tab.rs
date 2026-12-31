@@ -5,11 +5,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{CursorIcon, Window};
-
 use crate::ask;
 use crate::blocks::{self, Block};
 use crate::config::{self, Config, Rgb, Theme};
@@ -23,6 +18,7 @@ use crate::term::grid::{BACKGROUND, CURSOR, Color, Column, Flags, Line, Point, S
 use crate::term::select::{Selection, SelectionType, Side};
 use crate::term::{CursorShape, Event as TermEvent, Term, TermMode};
 use crate::tint;
+use crate::window::{Key, KeyPress, Mods, MouseButton, NamedKey, Pixels, Wheel, Window};
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
@@ -61,7 +57,9 @@ enum Reply {
 
 #[derive(Default)]
 struct Mouse {
-    position: PhysicalPosition<f64>,
+    /// From the top left, in pixels.
+    x: f64,
+    y: f64,
     held: Option<MouseButton>,
     selecting: bool,
     last_click: Option<(Instant, Point)>,
@@ -80,7 +78,7 @@ impl Mouse {
 }
 
 pub struct Tab {
-    pub window: Arc<Window>,
+    pub window: Window,
     pub session: Session,
     target: Target,
     metrics: Metrics,
@@ -100,8 +98,8 @@ pub struct Tab {
     tint_for: Option<(Option<String>, Option<std::path::PathBuf>)>,
     /// A tick or a cross in front of the title while a slow command's end has gone unseen.
     unseen: Option<char>,
-    pub mods: ModifiersState,
-    /// Which Option keys are held, left then right (winit reports them on the Mac only).
+    pub mods: Mods,
+    /// Which Option keys are held, left then right (only on the Mac).
     pub alt_sides: (bool, bool),
     mouse: Mouse,
     overlay: Option<Overlay>,
@@ -129,7 +127,7 @@ fn cells(px: u32, cell: f32, padding: f32, min: usize) -> usize {
     ((px as f32 - 2.0 * padding) / cell).floor().max(min as f32) as usize
 }
 
-pub fn grid_size(window: PhysicalSize<u32>, m: &Metrics, padding: f32) -> Size {
+pub fn grid_size(window: Pixels, m: &Metrics, padding: f32) -> Size {
     Size {
         columns: cells(window.width, m.cell_width, padding, MIN_COLUMNS),
         rows: cells(window.height, m.cell_height, padding, MIN_ROWS),
@@ -137,11 +135,11 @@ pub fn grid_size(window: PhysicalSize<u32>, m: &Metrics, padding: f32) -> Size {
 }
 
 pub fn padding(config: &Config, window: &Window) -> f32 {
-    (config.window.padding as f64 * window.scale_factor()).round() as f32
+    (config.window.padding as f64 * window.scale()).round() as f32
 }
 
 impl Tab {
-    pub fn new(window: Arc<Window>, target: Target, session: Session, metrics: Metrics, size: Size, padding: f32, title: Option<String>) -> Self {
+    pub fn new(window: Window, target: Target, session: Session, metrics: Metrics, size: Size, padding: f32, title: Option<String>) -> Self {
         Self {
             window,
             session,
@@ -158,7 +156,7 @@ impl Tab {
             tint: None,
             tint_for: None,
             unseen: None,
-            mods: ModifiersState::empty(),
+            mods: Mods::empty(),
             alt_sides: (false, false),
             mouse: Mouse::default(),
             overlay: None,
@@ -177,7 +175,7 @@ impl Tab {
 
     pub fn redraw(&self) {
         if !self.occluded {
-            self.window.request_redraw();
+            self.window.redraw();
         }
     }
 
@@ -192,7 +190,7 @@ impl Tab {
 
     // --- layout ------------------------------------------------------------
 
-    pub fn resized(&mut self, gpu: &Renderer, size: PhysicalSize<u32>) {
+    pub fn resized(&mut self, gpu: &Renderer, size: Pixels) {
         if size.width == 0 || size.height == 0 {
             return;
         }
@@ -200,7 +198,7 @@ impl Tab {
         self.fit(size);
     }
 
-    fn fit(&mut self, window: PhysicalSize<u32>) {
+    fn fit(&mut self, window: Pixels) {
         let size = grid_size(window, &self.metrics, self.padding);
         // The PTY also carries the pixel size, so a new cell size matters even if the grid is the same.
         if size != self.size || self.cell() != self.pty_cell {
@@ -214,14 +212,14 @@ impl Tab {
     /// Re-read everything that depends on the config or the display's scale.
     pub fn refresh(&mut self, gpu: &mut Renderer, config: &Config) {
         let points = (config.font.size + self.zoom).clamp(4.0, 100.0);
-        match gpu.metrics(points, self.window.scale_factor()) {
+        match gpu.metrics(points, self.window.scale()) {
             Ok(metrics) => self.metrics = metrics,
             Err(e) => self.notice(e),
         }
         self.padding = padding(config, &self.window);
         self.tint_for = None;
         self.session.state.lock().notify_after = notify::threshold(config);
-        self.fit(self.window.inner_size());
+        self.fit(self.window.size());
     }
 
     // --- state from outside ------------------------------------------------
@@ -314,7 +312,7 @@ impl Tab {
                 self.session.reply(format!("\x1b[4;{height};{width}t"));
             },
             TermEvent::Bell if !self.focused => {
-                self.window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+                self.window.call_attention();
             },
             _ => {},
         }
@@ -391,24 +389,18 @@ impl Tab {
 
     // --- keyboard ----------------------------------------------------------
 
-    pub fn key(&mut self, event: &KeyEvent, config: &Config, gpu: &mut Renderer) -> Option<Action> {
-        if event.state != ElementState::Pressed {
-            return None;
-        }
+    pub fn key(&mut self, press: &KeyPress, config: &Config, gpu: &mut Renderer) -> Option<Action> {
         let alt_screen = self.session.state.lock().alt_screen();
-        if let Some(scroll) = scroll_key(&event.logical_key, self.mods, alt_screen) {
+        if let Some(scroll) = scroll_key(&press.key, self.mods, alt_screen) {
             self.session.state.lock().term.scroll_display(scroll);
             self.redraw();
             return None;
         }
-        if self.mods.super_key() {
-            return self.shortcut(&event.logical_key, config, gpu);
+        if self.mods.command() {
+            return self.shortcut(&press.key, config, gpu);
         }
-        if self.mods.control_key() && event.logical_key == Key::Named(NamedKey::Tab) {
-            return Some(Action::CycleTab(!self.mods.shift_key()));
-        }
-        if matches!(event.logical_key, Key::Named(NamedKey::Shift | NamedKey::Control | NamedKey::Alt | NamedKey::Super)) {
-            return None;
+        if self.mods.control() && press.key == Key::Named(NamedKey::Tab) {
+            return Some(Action::CycleTab(!self.mods.shift()));
         }
         self.close_armed = 0;
         if let Some(Overlay::Notice(_)) = self.overlay {
@@ -416,14 +408,14 @@ impl Tab {
             self.redraw();
         }
         if self.overlay.is_some() {
-            return self.overlay_key(event);
+            return self.overlay_key(press);
         }
-        if self.selected.is_some() && event.logical_key == Key::Named(NamedKey::Escape) {
+        if self.selected.is_some() && press.key == Key::Named(NamedKey::Escape) {
             self.selected = None;
             self.redraw();
             return None;
         }
-        if let Some(back) = block_key(&event.logical_key, self.mods).filter(|_| self.selected.is_some() && !alt_screen) {
+        if let Some(back) = block_key(&press.key, self.mods).filter(|_| self.selected.is_some() && !alt_screen) {
             self.select_neighbour(back);
             return None;
         }
@@ -431,7 +423,7 @@ impl Tab {
         let (left, right) = self.alt_sides;
         let meta = keys::alt_is_meta(&config.option_as_alt, cfg!(target_os = "macos"), left, right);
         let mode = self.session.state.lock().term.mode();
-        let bytes = keys::encode(&event.logical_key, event.text.as_deref(), self.mods, meta, mode)?;
+        let bytes = keys::encode(&press.key, press.text.as_deref(), self.mods, meta, mode)?;
         self.input(bytes);
         None
     }
@@ -448,7 +440,7 @@ impl Tab {
     }
 
     fn shortcut(&mut self, key: &Key, config: &Config, gpu: &mut Renderer) -> Option<Action> {
-        let shift = self.mods.shift_key();
+        let shift = self.mods.shift();
         // Doing something else in between takes back "close again".
         if matches!(key, Key::Character(c) if !c.eq_ignore_ascii_case("w")) {
             self.close_armed = 0;
@@ -457,8 +449,8 @@ impl Tab {
             Key::Named(NamedKey::ArrowUp) => self.select_neighbour(true),
             Key::Named(NamedKey::ArrowDown) => self.select_neighbour(false),
             Key::Named(NamedKey::Enter) if self.overlay.is_none() => self.command_to_prompt(),
-            Key::Named(NamedKey::ArrowLeft) if self.mods.alt_key() => return Some(Action::CycleTab(false)),
-            Key::Named(NamedKey::ArrowRight) if self.mods.alt_key() => return Some(Action::CycleTab(true)),
+            Key::Named(NamedKey::ArrowLeft) if self.mods.alt() => return Some(Action::CycleTab(false)),
+            Key::Named(NamedKey::ArrowRight) if self.mods.alt() => return Some(Action::CycleTab(true)),
             // The usual macOS line-editing keys, as their readline equivalents.
             Key::Named(NamedKey::ArrowLeft) if self.overlay.is_none() => self.input(b"\x01".to_vec()),
             Key::Named(NamedKey::ArrowRight) if self.overlay.is_none() => self.input(b"\x05".to_vec()),
@@ -684,9 +676,9 @@ impl Tab {
         self.redraw();
     }
 
-    fn overlay_key(&mut self, event: &KeyEvent) -> Option<Action> {
+    fn overlay_key(&mut self, press: &KeyPress) -> Option<Action> {
         self.redraw();
-        let key = match &event.logical_key {
+        let key = match &press.key {
             Key::Named(key) => Some(*key),
             _ => None,
         };
@@ -695,8 +687,8 @@ impl Tab {
             return None;
         }
         let typed: String = match key {
-            None | Some(NamedKey::Space) if !self.mods.control_key() => {
-                event.text.as_deref().unwrap_or("").chars().filter(|c| !c.is_control()).collect()
+            None | Some(NamedKey::Space) if !self.mods.control() => {
+                press.text.as_deref().unwrap_or("").chars().filter(|c| !c.is_control()).collect()
             },
             _ => String::new(),
         };
@@ -760,7 +752,7 @@ impl Tab {
             },
             Overlay::Search(search) => match key {
                 Some(NamedKey::Enter) => {
-                    let older = !self.mods.shift_key();
+                    let older = !self.mods.shift();
                     self.search_step(older);
                 },
                 Some(NamedKey::Backspace) => {
@@ -783,8 +775,8 @@ impl Tab {
     /// Grid point under the mouse, and which half of the cell it is on.
     fn mouse_point(&self, offset: usize) -> (Point, Side) {
         let m = &self.metrics;
-        let x = ((self.mouse.position.x as f32 - self.padding) / m.cell_width).max(0.0);
-        let y = ((self.mouse.position.y as f32 - self.padding) / m.cell_height).max(0.0);
+        let x = ((self.mouse.x as f32 - self.padding) / m.cell_width).max(0.0);
+        let y = ((self.mouse.y as f32 - self.padding) / m.cell_height).max(0.0);
         let column = (x as usize).min(self.size.columns - 1);
         let row = (y as usize).min(self.size.rows - 1);
         let side = if x.fract() < 0.5 && x < self.size.columns as f32 { Side::Left } else { Side::Right };
@@ -794,7 +786,7 @@ impl Tab {
     /// Send a mouse event to the program if it asked for them. Shift bypasses it.
     fn report(&mut self, code: u8, pressed: bool, needs: TermMode) -> bool {
         let mode = self.session.state.lock().term.mode();
-        if !mode.intersects(needs) || self.mods.shift_key() {
+        if !mode.intersects(needs) || self.mods.shift() {
             return false;
         }
         let (point, _) = self.mouse_point(0);
@@ -803,7 +795,7 @@ impl Tab {
             return true;
         }
         self.mouse.last_report = Some(point);
-        let code = code + 8 * self.mods.alt_key() as u8 + 16 * self.mods.control_key() as u8;
+        let code = code + 8 * self.mods.alt() as u8 + 16 * self.mods.control() as u8;
         let (x, y) = (point.column.0 + 1, point.line.0 as usize + 1);
         if mode.contains(TermMode::SGR_MOUSE) {
             let end = if pressed { 'M' } else { 'm' };
@@ -817,23 +809,23 @@ impl Tab {
 
     /// Shows where a click would go: the text of a link need not say.
     pub fn update_hover(&mut self) {
-        let link = if self.mods.super_key() { self.link() } else { None };
+        let link = if self.mods.command() { self.link() } else { None };
         if link != self.hover {
-            self.window.set_cursor(if link.is_some() { CursorIcon::Pointer } else { CursorIcon::Default });
+            self.window.set_hand(link.is_some());
             self.hover = link;
             self.redraw();
         }
     }
 
-    pub fn mouse_moved(&mut self, position: PhysicalPosition<f64>) {
-        self.mouse.position = position;
+    pub fn mouse_moved(&mut self, x: f64, y: f64) {
+        (self.mouse.x, self.mouse.y) = (x, y);
         self.update_hover();
         if self.mouse.selecting {
             let mut state = self.session.state.lock();
-            let height = self.window.inner_size().height as f64;
-            if position.y < 0.0 {
+            let height = self.window.size().height as f64;
+            if y < 0.0 {
                 state.term.scroll_display(Scroll::Delta(1));
-            } else if position.y > height {
+            } else if y > height {
                 state.term.scroll_display(Scroll::Delta(-1));
             }
             let (point, side) = self.mouse_point(state.term.grid().display_offset());
@@ -855,20 +847,17 @@ impl Tab {
     }
 
     pub fn mouse_button(&mut self, button: MouseButton, pressed: bool) {
-        if !matches!(button, MouseButton::Left | MouseButton::Middle | MouseButton::Right) {
-            return;
-        }
         self.mouse.held = pressed.then_some(button);
         if self.mouse.release_swallowed(button, pressed) {
             return;
         }
         if pressed && button == MouseButton::Left {
-            if self.mods.super_key() {
+            if self.mods.command() {
                 self.mouse.swallowed = true;
                 self.mouse.held = None;
                 return self.open_link();
             }
-            let in_header = self.mouse.position.y < (self.padding + self.metrics.cell_height) as f64;
+            let in_header = self.mouse.y < (self.padding + self.metrics.cell_height) as f64;
             if let Some(id) = self.sticky.filter(|_| in_header) {
                 self.mouse.swallowed = true;
                 self.selected = Some(id);
@@ -922,21 +911,21 @@ impl Tab {
         self.redraw();
     }
 
-    pub fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
-        let delta = match delta {
-            MouseScrollDelta::LineDelta(_, y) => y as f64 * 3.0,
-            MouseScrollDelta::PixelDelta(p) => p.y / self.metrics.cell_height as f64,
+    pub fn mouse_wheel(&mut self, by: Wheel) {
+        let delta = match by {
+            Wheel::Lines(y) => y * 3.0,
+            Wheel::Pixels(y) => y / self.metrics.cell_height as f64,
         };
         let lines = wheel_lines(&mut self.mouse.scroll, delta);
         if lines == 0 {
             return;
         }
         let mode = self.session.state.lock().term.mode();
-        if mode.intersects(TermMode::MOUSE_MODE) && !self.mods.shift_key() {
+        if mode.intersects(TermMode::MOUSE_MODE) && !self.mods.shift() {
             for _ in 0..lines.abs() {
                 self.report(if lines > 0 { 64 } else { 65 }, true, TermMode::MOUSE_MODE);
             }
-        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) && !self.mods.shift_key() {
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) && !self.mods.shift() {
             let arrow: &[u8] = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
                 (true, true) => b"\x1bOA",
                 (true, false) => b"\x1b[A",
@@ -1004,8 +993,8 @@ impl Tab {
             }
             self.build(gpu, theme);
         }
-        if !gpu.present(&mut self.target, &self.window, &self.frame) {
-            self.window.request_redraw();
+        if !gpu.present(&mut self.target, &self.frame) {
+            self.window.redraw();
         }
     }
 
@@ -1014,7 +1003,7 @@ impl Tab {
         frame.clear();
         let shared = self.session.state.clone();
         // Asked before taking the lock: the window system can be slow to answer.
-        let size = self.window.inner_size();
+        let size = self.window.size();
         let state = shared.lock();
         self.refresh_search(&state);
         self.draw_grid(gpu, theme, &mut frame, &state, size);
@@ -1034,18 +1023,11 @@ impl Tab {
             search.scan(&state.term, state.changes, true);
         } else if !search.waiting {
             search.waiting = true;
-            // Weak, so that a window closed meanwhile is gone at once.
-            let window = Arc::downgrade(&self.window);
-            std::thread::spawn(move || {
-                std::thread::sleep(wait);
-                if let Some(window) = window.upgrade() {
-                    window.request_redraw();
-                }
-            });
+            self.window.redraw_after(wait);
         }
     }
 
-    fn draw_grid(&mut self, gpu: &mut Renderer, theme: &Theme, frame: &mut Frame, state: &State, size: PhysicalSize<u32>) {
+    fn draw_grid(&mut self, gpu: &mut Renderer, theme: &Theme, frame: &mut Frame, state: &State, size: Pixels) {
         let m = self.metrics;
         let (cw, ch, pad) = (m.cell_width, m.cell_height, self.padding);
         let width = size.width as f32;
@@ -1250,10 +1232,7 @@ impl Tab {
             gpu.underline(frame, &m, cursor_x, y, w, theme.accent);
         }
         if self.focused && cursor_row < rows {
-            self.window.set_ime_cursor_area(
-                PhysicalPosition::new(cursor_x as f64, row_y(cursor_row) as f64),
-                PhysicalSize::new(cw as u32, ch as u32),
-            );
+            self.window.set_input_area(cursor_x as f64, row_y(cursor_row) as f64, cw as f64, ch as f64);
         }
     }
 
@@ -1314,7 +1293,7 @@ impl Tab {
         }
 
         let m = self.metrics;
-        let window = self.window.inner_size();
+        let window = self.window.size();
         let (width, height) = (window.width as f32, window.height as f32);
         let panel = lines.len() as f32 * m.cell_height + 2.0 * self.padding;
         let top = height - panel;
@@ -1387,21 +1366,21 @@ fn button_code(button: MouseButton) -> u8 {
 
 /// Keys that scroll the view: Shift+PageUp/PageDown a screen, Cmd+Home/End to the ends.
 /// The alternate screen has no scrollback, so there they are left to the program (or to nothing).
-fn scroll_key(key: &Key, mods: ModifiersState, alt_screen: bool) -> Option<Scroll> {
+fn scroll_key(key: &Key, mods: Mods, alt_screen: bool) -> Option<Scroll> {
     if alt_screen {
         return None;
     }
     match key {
-        Key::Named(NamedKey::PageUp) if mods == ModifiersState::SHIFT => Some(Scroll::PageUp),
-        Key::Named(NamedKey::PageDown) if mods == ModifiersState::SHIFT => Some(Scroll::PageDown),
-        Key::Named(NamedKey::Home) if mods == ModifiersState::SUPER => Some(Scroll::Top),
-        Key::Named(NamedKey::End) if mods == ModifiersState::SUPER => Some(Scroll::Bottom),
+        Key::Named(NamedKey::PageUp) if mods == Mods::SHIFT => Some(Scroll::PageUp),
+        Key::Named(NamedKey::PageDown) if mods == Mods::SHIFT => Some(Scroll::PageDown),
+        Key::Named(NamedKey::Home) if mods == Mods::SUPER => Some(Scroll::Top),
+        Key::Named(NamedKey::End) if mods == Mods::SUPER => Some(Scroll::Bottom),
         _ => None,
     }
 }
 
 /// Up and Down alone, which go to the block above (true) or below while one is selected.
-fn block_key(key: &Key, mods: ModifiersState) -> Option<bool> {
+fn block_key(key: &Key, mods: Mods) -> Option<bool> {
     match key {
         Key::Named(NamedKey::ArrowUp) if mods.is_empty() => Some(true),
         Key::Named(NamedKey::ArrowDown) if mods.is_empty() => Some(false),
@@ -1552,10 +1531,10 @@ mod tests {
     #[test]
     fn only_plain_up_and_down_go_between_blocks() {
         let (up, down) = (Key::Named(NamedKey::ArrowUp), Key::Named(NamedKey::ArrowDown));
-        assert_eq!(block_key(&up, ModifiersState::empty()), Some(true));
-        assert_eq!(block_key(&down, ModifiersState::empty()), Some(false));
-        assert_eq!(block_key(&up, ModifiersState::SHIFT), None);
-        assert_eq!(block_key(&Key::Named(NamedKey::ArrowLeft), ModifiersState::empty()), None);
+        assert_eq!(block_key(&up, Mods::empty()), Some(true));
+        assert_eq!(block_key(&down, Mods::empty()), Some(false));
+        assert_eq!(block_key(&up, Mods::SHIFT), None);
+        assert_eq!(block_key(&Key::Named(NamedKey::ArrowLeft), Mods::empty()), None);
     }
 
     #[test]
@@ -1616,13 +1595,13 @@ mod tests {
     #[test]
     fn scrolling_keys() {
         let key = |named, mods, alt| scroll_key(&Key::Named(named), mods, alt);
-        let (shift, cmd) = (ModifiersState::SHIFT, ModifiersState::SUPER);
+        let (shift, cmd) = (Mods::SHIFT, Mods::SUPER);
         assert!(matches!(key(NamedKey::PageUp, shift, false), Some(Scroll::PageUp)));
         assert!(matches!(key(NamedKey::PageDown, shift, false), Some(Scroll::PageDown)));
         assert!(matches!(key(NamedKey::Home, cmd, false), Some(Scroll::Top)));
         assert!(matches!(key(NamedKey::End, cmd, false), Some(Scroll::Bottom)));
         // Plain PageUp is for the program, and so is everything in the alternate screen.
-        assert!(key(NamedKey::PageUp, ModifiersState::empty(), false).is_none());
+        assert!(key(NamedKey::PageUp, Mods::empty(), false).is_none());
         assert!(key(NamedKey::Home, shift, false).is_none());
         assert!(key(NamedKey::PageUp, shift, true).is_none());
         assert!(key(NamedKey::End, cmd, true).is_none());

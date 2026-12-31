@@ -33,22 +33,14 @@ mod term;
 mod tint;
 mod toml;
 mod update;
+mod window;
 mod word;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::SystemTime;
 
-use winit::application::ApplicationHandler;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, Ime, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
-use winit::keyboard::ModifiersKeyState;
-use winit::window::{Window, WindowId};
-
-#[cfg(not(target_os = "macos"))]
-use arboard::Clipboard;
 use config::{Config, Launch, Theme};
 #[cfg(target_os = "macos")]
 use mac::Clipboard;
@@ -56,10 +48,27 @@ use render::Renderer;
 use restore::{Closed, Saver};
 use session::{Notice, Session, Size, Spawn};
 use tab::{Action, Tab};
+#[cfg(not(target_os = "macos"))]
+use window::Clipboard;
+use window::{Event, Pixels, Window, WindowEvent, WindowId};
 
-enum UserEvent {
+/// What the threads have to say.
+enum Message {
     Session(WindowId, Notice),
     Answer(WindowId, u64, Result<String, String>),
+}
+
+/// The way for them to say it.
+#[derive(Clone)]
+struct Post(Sender<Message>);
+
+impl Post {
+    fn send(&self, message: Message) {
+        // Nobody listens any more when the program is ending.
+        if self.0.send(message).is_ok() {
+            window::wake();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -71,9 +80,9 @@ struct Open {
     title: Option<String>,
 }
 
-fn start_shell(config: &Config, proxy: &EventLoopProxy<UserEvent>, window: &Window, spawn: Spawn) -> Result<Session, String> {
-    let (id, proxy) = (window.id(), proxy.clone());
-    Session::spawn(config, spawn, move |notice| drop(proxy.send_event(UserEvent::Session(id, notice))))
+fn start_shell(config: &Config, post: &Post, window: &Window, spawn: Spawn) -> Result<Session, String> {
+    let (id, post) = (window.id(), post.clone());
+    Session::spawn(config, spawn, move |notice| post.send(Message::Session(id, notice)))
         .map_err(|e| format!("could not start the shell: {e}"))
 }
 
@@ -96,46 +105,38 @@ struct App {
     saver: Saver,
     /// Tabs closed by hand, for Cmd+Shift+T.
     closed: Closed,
-    /// A window was destroyed under us, which is how Cmd+Q ends: stop saving, keep the file.
+    /// Cmd+Q: stop saving, keep the file.
     quitting: bool,
     /// Windows in the order they were opened, so what is saved does not shuffle.
     order: Vec<WindowId>,
     renderer: Option<Renderer>,
     tabs: HashMap<WindowId, Tab>,
-    proxy: EventLoopProxy<UserEvent>,
+    post: Post,
+    messages: Receiver<Message>,
     clipboard: Option<Clipboard>,
 }
 
 impl App {
-    fn open(&mut self, event_loop: &ActiveEventLoop, open: Open) -> Option<WindowId> {
-        match self.try_open(event_loop, open) {
+    fn open(&mut self, open: Open) -> Option<WindowId> {
+        match self.try_open(open) {
             Ok(id) => Some(id),
             Err(e) => {
                 crate::error!("could not open a window: {e}");
                 match self.tabs.values_mut().next() {
                     Some(tab) => tab.notice(format!("Could not open a window: {e}")),
-                    None => event_loop.exit(),
+                    None => window::quit(),
                 }
                 None
             },
         }
     }
 
-    fn try_open(&mut self, event_loop: &ActiveEventLoop, open: Open) -> Result<WindowId, String> {
+    fn try_open(&mut self, open: Open) -> Result<WindowId, String> {
         let config = &self.config;
         let dark = self.theme.background.iter().map(|v| *v as u32).sum::<u32>() < 384;
-        let attributes = Window::default_attributes()
-            .with_title("Kubbur")
-            .with_visible(false)
-            .with_theme(Some(if dark { winit::window::Theme::Dark } else { winit::window::Theme::Light }));
+        let window = Window::new(dark)?;
         #[cfg(target_os = "macos")]
-        let attributes = {
-            use winit::platform::macos::WindowAttributesExtMacOS;
-            attributes.with_option_as_alt(mac::option_as_alt(&config.option_as_alt)).with_titlebar_transparent(true)
-        };
-        let window = Arc::new(event_loop.create_window(attributes).map_err(|e| e.to_string())?);
-        // Dead keys (´ then a) and other input methods arrive as IME events.
-        window.set_ime_allowed(true);
+        window.set_option_as_alt(mac::option_as_alt(&config.option_as_alt));
 
         let mut greeting = config.word_of_the_day.then(|| word::today(&mut self.word_shown)).flatten();
         if let Some(update) = self.update.take() {
@@ -150,7 +151,7 @@ impl App {
             rows: (config.window.rows as usize).max(tab::MIN_ROWS),
         };
         let early = (self.renderer.is_none() && open.beside.is_none())
-            .then(|| start_shell(config, &self.proxy, &window, Spawn { size: guess, cell: (0, 0), dir: open.dir.clone(), run: open.run.clone(), greeting: greeting.take() }))
+            .then(|| start_shell(config, &self.post, &window, Spawn { size: guess, cell: (0, 0), dir: open.dir.clone(), run: open.run.clone(), greeting: greeting.take() }))
             .transpose()?;
 
         let target = match &self.renderer {
@@ -163,29 +164,29 @@ impl App {
         };
         let gpu = self.renderer.as_mut().unwrap();
         let mut warning = self.warning.take();
-        let metrics = match gpu.metrics(config.font.size, window.scale_factor()) {
+        let metrics = match gpu.metrics(config.font.size, window.scale()) {
             Ok(metrics) => metrics,
             Err(e) => {
                 warning.get_or_insert(e);
                 gpu.set_font(config::Font { size: config.font.size, ..Default::default() });
-                gpu.metrics(config.font.size, window.scale_factor())?
+                gpu.metrics(config.font.size, window.scale())?
             },
         };
 
         let padding = tab::padding(config, &window);
         let neighbour = open.beside.and_then(|id| self.tabs.get(&id));
         let wanted = match neighbour {
-            Some(tab) => tab.window.inner_size(),
-            None => PhysicalSize::new(
-                (config.window.columns as f32 * metrics.cell_width + 2.0 * padding) as u32,
-                (config.window.rows as f32 * metrics.cell_height + 2.0 * padding) as u32,
-            ),
+            Some(tab) => tab.window.size(),
+            None => Pixels {
+                width: (config.window.columns as f32 * metrics.cell_width + 2.0 * padding) as u32,
+                height: (config.window.rows as f32 * metrics.cell_height + 2.0 * padding) as u32,
+            },
         };
         // A window the GPU cannot draw would only be a busy loop of failed frames.
         let limit = gpu.max_surface();
-        let wanted = PhysicalSize::new(wanted.width.min(limit), wanted.height.min(limit));
-        let actual = window.request_inner_size(wanted).unwrap_or(wanted);
-        let size = tab::grid_size(actual, &metrics, padding);
+        let wanted = Pixels { width: wanted.width.min(limit), height: wanted.height.min(limit) };
+        window.resize(wanted);
+        let size = tab::grid_size(wanted, &metrics, padding);
 
         let dir_started = open.dir.clone().filter(|d| d.is_dir());
         let id = window.id();
@@ -195,24 +196,21 @@ impl App {
                 session.resize(size, cell);
                 session
             },
-            None => start_shell(config, &self.proxy, &window, Spawn { size, cell, dir: open.dir, run: open.run, greeting })?,
+            None => start_shell(config, &self.post, &window, Spawn { size, cell, dir: open.dir, run: open.run, greeting })?,
         };
 
         #[cfg(target_os = "macos")]
         {
-            use winit::platform::macos::WindowExtMacOS;
-            // Same identifier everywhere, so any tab can be dropped into any window.
-            window.set_tabbing_identifier("kubbur");
             mac::blend_title_bar(&window, self.theme.background);
             if let Some(tab) = neighbour {
                 mac::add_tab(&tab.window, &window);
             }
         }
-        window.set_visible(true);
-        window.focus_window();
+        window.show();
+        window.focus();
 
         let mut tab = Tab::new(window, target, session, metrics, size, padding, open.title);
-        tab.resized(gpu, tab.window.inner_size());
+        tab.resized(gpu, tab.window.size());
         if let Some(warning) = warning {
             tab.notice(warning);
         }
@@ -226,14 +224,11 @@ impl App {
     fn step_aside(&self, new: Option<WindowId>, from: Option<WindowId>) {
         let find = |id: Option<WindowId>| Some(&self.tabs.get(&id?)?.window);
         let (Some(new), Some(from)) = (find(new), find(from)) else { return };
-        if let Ok(p) = from.outer_position() {
-            let step = (28.0 * new.scale_factor()) as i32;
-            new.set_outer_position(PhysicalPosition::new(p.x + step, p.y + step));
-        }
+        new.step_aside(from);
     }
 
     /// `restored` is a saved session: a folder that is gone is no news then.
-    fn launch(&mut self, event_loop: &ActiveEventLoop, launch: Launch, restored: bool) {
+    fn launch(&mut self, launch: Launch, restored: bool) {
         let mut front = None;
         let mut previous = self.order.last().copied();
         for window in launch.windows {
@@ -242,7 +237,7 @@ impl App {
             for tab in window.tabs {
                 let dir = tab.dir.as_deref().map(config::expand_home);
                 let missing = dir.clone().filter(|d| !d.is_dir());
-                last = self.open(event_loop, Open { beside: last, dir, run: tab.run, title: tab.title });
+                last = self.open(Open { beside: last, dir, run: tab.run, title: tab.title });
                 if let (Some(missing), Some(tab)) = (missing.filter(|_| !restored), last.and_then(|id| self.tabs.get_mut(&id))) {
                     tab.notice(format!("{} does not exist, so this tab opened in your home folder.", missing.display()));
                 }
@@ -253,42 +248,42 @@ impl App {
                 }
             }
             if let Some(tab) = first.and_then(|id| self.tabs.get(&id)) {
-                tab.window.focus_window();
+                tab.window.focus();
             }
             front = front.or(first);
             previous = first.or(previous);
         }
         // The first has the word of the day.
         if let Some(tab) = front.and_then(|id| self.tabs.get(&id)) {
-            tab.window.focus_window();
+            tab.window.focus();
         }
     }
 
-    fn act(&mut self, event_loop: &ActiveEventLoop, id: WindowId, action: Action) {
+    fn act(&mut self, id: WindowId, action: Action) {
         let Some(tab) = self.tabs.get_mut(&id) else { return };
         match action {
             Action::NewTab => {
                 let dir = tab.directory();
-                self.open(event_loop, Open { beside: Some(id), dir, ..Default::default() });
+                self.open(Open { beside: Some(id), dir, ..Default::default() });
                 self.save_session();
             },
             Action::Reopen => match self.closed.pop() {
                 Some(closed) => {
                     let dir = closed.dir.as_deref().map(config::expand_home).filter(|d| d.is_dir());
-                    self.open(event_loop, Open { beside: Some(id), dir, title: closed.title, ..Default::default() });
+                    self.open(Open { beside: Some(id), dir, title: closed.title, ..Default::default() });
                     self.save_session();
                 },
                 None => tab.notice("No closed tab to reopen."),
             },
             Action::NewWindow => {
                 let dir = tab.directory();
-                let new = self.open(event_loop, Open { dir, ..Default::default() });
+                let new = self.open(Open { dir, ..Default::default() });
                 self.step_aside(new, Some(id));
                 self.save_session();
             },
             Action::Close => {
                 if tab.may_close() {
-                    self.close(event_loop, id);
+                    self.close(id);
                 }
             },
             Action::CloseWindow => {
@@ -296,7 +291,7 @@ impl App {
                 let running = ids.iter().filter_map(|id| self.tabs.get(id)).filter(|t| t.running().is_some()).count();
                 if self.tabs.get_mut(&id).is_some_and(|tab| tab.may_close_window(running)) {
                     for id in ids {
-                        self.close(event_loop, id);
+                        self.close(id);
                     }
                 }
             },
@@ -306,7 +301,7 @@ impl App {
             },
             Action::Launch(name) => match config::load_launch(&name) {
                 Ok(launch) => {
-                    self.launch(event_loop, launch, false);
+                    self.launch(launch, false);
                     self.save_session();
                 },
                 Err(e) => tab.notice(e),
@@ -314,16 +309,16 @@ impl App {
             Action::Ssh(host) => {
                 // Typed into a shell like a launch config's `run`, so blocks work inside it.
                 let dir = tab.directory();
-                self.open(event_loop, Open { beside: Some(id), dir, run: vec![format!("ssh {host}")], ..Default::default() });
+                self.open(Open { beside: Some(id), dir, run: vec![format!("ssh {host}")], ..Default::default() });
                 self.save_session();
             },
             Action::Ask(request, question, cancel) => {
                 let argv = self.config.ask.command.clone();
-                let proxy = self.proxy.clone();
+                let post = self.post.clone();
                 let remote = tab.session.state.lock().blocks.remote().map(String::from);
                 std::thread::spawn(move || {
                     let answer = ask::ask(&argv, &question, remote.as_deref(), &cancel);
-                    let _ = proxy.send_event(UserEvent::Answer(id, request, answer));
+                    post.send(Message::Answer(id, request, answer));
                 });
             },
             Action::Copy(text) => {
@@ -339,25 +334,13 @@ impl App {
             },
             Action::SelectTab(index) => {
                 #[cfg(target_os = "macos")]
-                {
-                    use winit::platform::macos::WindowExtMacOS;
-                    // Like browsers, Cmd+9 is always the last tab.
-                    let count = tab.window.num_tabs();
-                    tab.window.select_tab_at_index(if index == 8 { count.saturating_sub(1) } else { index });
-                }
+                mac::select_tab(&tab.window, index);
                 #[cfg(not(target_os = "macos"))]
                 let _ = index;
             },
             Action::CycleTab(forward) => {
                 #[cfg(target_os = "macos")]
-                {
-                    use winit::platform::macos::WindowExtMacOS;
-                    if forward {
-                        tab.window.select_next_tab();
-                    } else {
-                        tab.window.select_previous_tab();
-                    }
-                }
+                mac::cycle_tab(&tab.window, forward);
                 #[cfg(not(target_os = "macos"))]
                 let _ = forward;
             },
@@ -369,7 +352,7 @@ impl App {
         #[cfg(target_os = "macos")]
         {
             let ids: Vec<WindowId> = self.order.iter().copied().filter(|id| self.tabs.contains_key(id)).collect();
-            let windows: Vec<&Window> = ids.iter().map(|id| &*self.tabs[id].window).collect();
+            let windows: Vec<&Window> = ids.iter().map(|id| &self.tabs[id].window).collect();
             if let Some(group) = mac::groups(&windows).into_iter().find(|g| g.iter().any(|&i| ids[i] == id)) {
                 return group.into_iter().map(|i| ids[i]).collect();
             }
@@ -378,7 +361,7 @@ impl App {
     }
 
     /// Cmd+W, the close button and `exit` come here; shells ending because the app quits do not count.
-    fn close(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+    fn close(&mut self, id: WindowId) {
         let tab = self.tabs.remove(&id);
         let failed = tab.as_ref().is_some_and(|tab| tab.failed);
         if let Some(tab) = tab.filter(|_| !self.quitting) {
@@ -392,7 +375,7 @@ impl App {
             self.save_session();
         }
         if self.tabs.is_empty() {
-            event_loop.exit();
+            window::quit();
         }
     }
 
@@ -403,15 +386,14 @@ impl App {
     }
 
     /// Writes the open windows and tabs if they differ from what the file has. Called when
-    /// something relevant changes, never for output. On Cmd+Q winit closes the windows one by
-    /// one (`notify_windows_of_exit`) and the rest see Focused events and fewer tabs, so once
-    /// that has started nothing more is saved and the file stays as it was before.
+    /// something relevant changes, never for output. Not once Cmd+Q has begun: the file stays as
+    /// it was before.
     fn save_session(&mut self) {
         if !self.saver.active() || self.quitting {
             return;
         }
         let tabs: Vec<&Tab> = self.order.iter().filter_map(|id| self.tabs.get(id)).collect();
-        let windows: Vec<&Window> = tabs.iter().map(|t| &*t.window).collect();
+        let windows: Vec<&Window> = tabs.iter().map(|t| &t.window).collect();
         #[cfg(target_os = "macos")]
         let groups = mac::groups(&windows);
         #[cfg(not(target_os = "macos"))]
@@ -439,7 +421,6 @@ impl App {
         // The attribute is only read at window creation; set it again on the open windows.
         #[cfg(target_os = "macos")]
         for tab in self.tabs.values() {
-            use winit::platform::macos::WindowExtMacOS;
             tab.window.set_option_as_alt(mac::option_as_alt(&self.config.option_as_alt));
             mac::blend_title_bar(&tab.window, self.theme.background);
         }
@@ -452,21 +433,30 @@ impl App {
     }
 }
 
-impl ApplicationHandler<UserEvent> for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if !self.tabs.is_empty() {
-            return;
+impl App {
+    fn event(&mut self, event: Event) {
+        match event {
+            Event::Started => self.started(),
+            Event::Wake => {
+                while let Ok(message) = self.messages.try_recv() {
+                    self.message(message);
+                }
+            },
+            Event::Window(id, event) => self.window_event(id, event),
+            Event::Quitting => self.quitting = true,
         }
-        // winit installs its own menu before this first call, so this one goes after it.
+    }
+
+    fn started(&mut self) {
         #[cfg(target_os = "macos")]
-        mac::window_menu();
+        mac::menus();
         match self.start_launch.take() {
-            Some(launch) => self.launch(event_loop, launch, false),
+            Some(launch) => self.launch(launch, false),
             None => match self.plain_start.then(|| self.saver.load()).flatten() {
-                Some(launch) => self.launch(event_loop, launch, true),
+                Some(launch) => self.launch(launch, true),
                 None => {
                     let dir = self.start_dir.take();
-                    self.open(event_loop, Open { dir, ..Default::default() });
+                    self.open(Open { dir, ..Default::default() });
                 },
             },
         }
@@ -476,21 +466,21 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
-        match event {
-            UserEvent::Session(id, Notice::Exited) => {
+    fn message(&mut self, message: Message) {
+        match message {
+            Message::Session(id, Notice::Exited) => {
                 if self.tabs.get_mut(&id).is_some_and(Tab::exited) {
-                    self.close(event_loop, id);
+                    self.close(id);
                 }
             },
-            UserEvent::Session(_, Notice::Cwd(_)) => self.save_session(),
-            UserEvent::Session(id, Notice::Changed) => {
+            Message::Session(_, Notice::Cwd(_)) => self.save_session(),
+            Message::Session(id, Notice::Changed) => {
                 if let Some(tab) = self.tabs.get_mut(&id) {
                     tab.session_changed();
                 }
                 self.guard_typing();
             },
-            UserEvent::Session(id, Notice::Finished(note)) => {
+            Message::Session(id, Notice::Finished(note)) => {
                 if self.tabs.get_mut(&id).is_some_and(|tab| tab.finished(&note)) {
                     #[cfg(target_os = "macos")]
                     if mac::notify(&note.title, &note.body) {
@@ -498,17 +488,17 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     // No system notification (Linux, or not run from an app bundle): bounce the Dock icon.
                     if let Some(tab) = self.tabs.get(&id) {
-                        tab.window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+                        tab.window.call_attention();
                     }
                 }
             },
-            UserEvent::Session(id, Notice::Term(event, _)) => {
+            Message::Session(id, Notice::Term(event, _)) => {
                 let action = self.tabs.get_mut(&id).and_then(|tab| tab.term_event(event, &self.theme));
                 if let Some(action) = action {
-                    self.act(event_loop, id, action);
+                    self.act(id, action);
                 }
             },
-            UserEvent::Answer(id, request, result) => {
+            Message::Answer(id, request, result) => {
                 if let Some(tab) = self.tabs.get_mut(&id) {
                     tab.answered(request, result);
                 }
@@ -516,37 +506,27 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        // Tabs we close ourselves are gone from `tabs` by now; one still here was closed by the system.
-        if matches!(event, WindowEvent::Destroyed) && self.tabs.contains_key(&id) {
-            self.quitting = true;
-        }
+    fn window_event(&mut self, id: WindowId, event: WindowEvent) {
         let (Some(tab), Some(gpu)) = (self.tabs.get_mut(&id), self.renderer.as_mut()) else { return };
         match event {
-            WindowEvent::RedrawRequested => tab.draw(gpu, &self.theme),
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
-                if let Some(action) = tab.key(&event, &self.config, gpu) {
-                    self.act(event_loop, id, action);
+            WindowEvent::Redraw => tab.draw(gpu, &self.theme),
+            WindowEvent::Key(press) => {
+                if let Some(action) = tab.key(&press, &self.config, gpu) {
+                    self.act(id, action);
                 }
                 self.guard_typing();
             },
-            WindowEvent::ModifiersChanged(mods) => {
-                tab.mods = mods.state();
-                tab.alt_sides = (
-                    mods.lalt_state() == ModifiersKeyState::Pressed,
-                    mods.ralt_state() == ModifiersKeyState::Pressed,
-                );
+            WindowEvent::Modifiers(mods, alt_sides) => {
+                (tab.mods, tab.alt_sides) = (mods, alt_sides);
                 tab.update_hover();
             },
-            WindowEvent::Ime(Ime::Commit(text)) => tab.ime_commit(&text),
-            WindowEvent::Ime(Ime::Preedit(text, _)) => tab.ime_preedit(text),
-            WindowEvent::CursorMoved { position, .. } => tab.mouse_moved(position),
-            WindowEvent::MouseInput { button, state, .. } => {
-                tab.mouse_button(button, state == ElementState::Pressed);
-            },
-            WindowEvent::MouseWheel { delta, .. } => tab.mouse_wheel(delta),
+            WindowEvent::Commit(text) => tab.ime_commit(&text),
+            WindowEvent::Preedit(text) => tab.ime_preedit(text),
+            WindowEvent::MouseMoved(x, y) => tab.mouse_moved(x, y),
+            WindowEvent::MouseButton(button, pressed) => tab.mouse_button(button, pressed),
+            WindowEvent::Wheel(by) => tab.mouse_wheel(by),
             WindowEvent::Resized(size) => tab.resized(gpu, size),
-            WindowEvent::ScaleFactorChanged { .. } => tab.refresh(gpu, &self.config),
+            WindowEvent::ScaleChanged => tab.refresh(gpu, &self.config),
             WindowEvent::Occluded(occluded) => tab.set_occluded(occluded),
             WindowEvent::Focused(focused) => {
                 tab.set_focused(focused);
@@ -557,13 +537,12 @@ impl ApplicationHandler<UserEvent> for App {
                     self.save_session();
                 }
             },
-            WindowEvent::DroppedFile(path) => {
+            WindowEvent::Dropped(path) => {
                 // Quote the way zsh would, so odd names are safe to run with.
                 let path = path.to_string_lossy().replace('\'', r"'\''");
                 tab.paste(&format!("'{path}' "));
             },
-            WindowEvent::CloseRequested => self.act(event_loop, id, Action::Close),
-            _ => {},
+            WindowEvent::CloseRequested => self.act(id, Action::Close),
         }
     }
 }
@@ -643,7 +622,7 @@ fn main() {
     let config_restore = config.restore;
     // `/update` is part of the shell integration, and installs the Mac app.
     let updates = cfg!(target_os = "macos") && config.shell.integration;
-    let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap_or_else(|e| fail(e.to_string()));
+    let (post, messages) = mpsc::channel();
     let mut app = App {
         theme: config.theme().expect("checked when loading"),
         config,
@@ -661,10 +640,11 @@ fn main() {
         order: Vec::new(),
         renderer: None,
         tabs: HashMap::new(),
-        proxy: event_loop.create_proxy(),
+        post: Post(post),
+        messages,
         clipboard: Clipboard::new().ok(),
     };
-    if let Err(e) = event_loop.run_app(&mut app) {
-        fail(e.to_string());
+    if let Err(e) = window::run(move |event| app.event(event)) {
+        fail(e);
     }
 }

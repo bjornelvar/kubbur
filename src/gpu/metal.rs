@@ -3,13 +3,11 @@
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
-use std::sync::Arc;
-
-use winit::window::Window;
 
 use super::{Quad, surface_extent};
 use crate::config::Rgb;
 use crate::objc::{Arg, Id, Obj, Point, Rect, Size, class, list, msg, pool, selector, string, text};
+use crate::window::Window;
 
 // What the constants of Metal's are.
 const BGRA8_UNORM: usize = 80;
@@ -124,7 +122,7 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(window: &Arc<Window>, atlas: u32) -> Result<(Self, Target), String> {
+    pub fn new(window: &Window, atlas: u32) -> Result<(Self, Target), String> {
         let device = pick_device().ok_or("this Mac has no Metal device")?;
         // SAFETY: as documented. What fails says so with an error and no result.
         let (queue, pipeline) = unsafe {
@@ -170,10 +168,10 @@ impl Gpu {
         Ok((gpu, target))
     }
 
-    pub fn add_window(&self, window: &Arc<Window>) -> Result<Target, String> {
+    pub fn add_window(&self, window: &Window) -> Result<Target, String> {
         // SAFETY: as documented. The view lives as long as its window, and is kept besides.
         let (view, layer) = unsafe {
-            let view = Obj::keep(crate::mac::view(window)).ok_or("the window has no view")?;
+            let view = window.view().clone();
             let _: () = msg![&view, c"setWantsLayer:", true];
             let root: Option<Obj> = msg![&view, c"layer"];
             let root = root.ok_or("the window's view has no layer")?;
@@ -193,7 +191,7 @@ impl Gpu {
             (view, layer)
         };
 
-        let size = window.inner_size();
+        let size = window.size();
         let (width, height) = surface_extent(size.width, size.height, self.max_texture());
         Ok(Target {
             layer,
@@ -239,7 +237,7 @@ impl Gpu {
     }
 
     /// Returns false when the frame could not be shown and should be tried again.
-    pub fn present(&mut self, target: &mut Target, _window: &Arc<Window>, quads: &[Quad], background: Rgb) -> bool {
+    pub fn present(&mut self, target: &mut Target, quads: &[Quad], background: Rgb) -> bool {
         // Drawables and encoders are autoreleased; without a pool they pile up.
         pool(|| self.frame(target, quads, background))
     }

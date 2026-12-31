@@ -31,6 +31,9 @@ unsafe extern "C" {
     fn objc_registerClassPair(class: Id);
     fn class_addMethod(class: Id, selector: Id, method: *const c_void, types: *const c_char) -> bool;
     fn class_addProtocol(class: Id, protocol: Id) -> bool;
+    fn class_addIvar(class: Id, name: *const c_char, size: usize, alignment: u8, types: *const c_char) -> bool;
+    fn object_setInstanceVariable(object: Id, name: *const c_char, value: *mut c_void) -> Id;
+    fn object_getInstanceVariable(object: Id, name: *const c_char, value: *mut *mut c_void) -> Id;
 }
 
 // Its classes are looked up by name.
@@ -104,6 +107,14 @@ pub struct Rect {
     pub size: Size,
 }
 
+/// Part of a text, in UTF-16 units.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Range {
+    pub start: usize,
+    pub len: usize,
+}
+
 /// What can be sent along, and what it is on the way.
 pub trait Arg {
     type Raw;
@@ -134,7 +145,7 @@ macro_rules! as_they_are {
         }
     )* };
 }
-as_they_are!(Id *mut Id *const c_void usize isize u16 f32 f64 Point Size Rect);
+as_they_are!(Id *mut Id *const c_void usize isize u16 i16 f32 f64 Point Size Rect);
 
 impl Arg for bool {
     type Raw = bool;
@@ -212,7 +223,9 @@ args!(A);
 args!(A B);
 args!(A B C);
 args!(A B C D);
+args!(A B C D E F G H I);
 args!(A B C D E F G H I J);
+args!(A B C D E F G H I J K);
 
 /// What `msg!` does.
 ///
@@ -265,11 +278,13 @@ pub fn class(name: &CStr) -> Id {
     unsafe { objc_getClass(name.as_ptr()) }
 }
 
+/// Where the objects of our own classes keep their state.
+const STATE: &CStr = c"state";
+
 /// Makes a class. Methods come with their name and types, as the compiler's @encode has them.
 ///
 /// # Safety
 /// The methods are functions of those types: the object, the selector, then the arguments.
-#[allow(dead_code)]
 pub unsafe fn new_class(name: &CStr, parent: &CStr, protocols: &[&CStr], methods: &[(&CStr, &CStr, *const c_void)]) -> Id {
     // SAFETY: strings that end, and a class is changed only before anything can use it.
     unsafe {
@@ -278,12 +293,33 @@ pub unsafe fn new_class(name: &CStr, parent: &CStr, protocols: &[&CStr], methods
         for (name, types, method) in methods {
             class_addMethod(new, selector(name), *method, types.as_ptr());
         }
+        class_addIvar(new, STATE.as_ptr(), size_of::<Id>(), align_of::<Id>().ilog2() as u8, c"^v".as_ptr());
         for protocol in protocols {
             class_addProtocol(new, objc_getProtocol(protocol.as_ptr()));
         }
         objc_registerClassPair(new);
         new
     }
+}
+
+/// Gives an object of one of our classes something to keep.
+///
+/// # Safety
+/// It is one. What it kept until now is not freed.
+pub unsafe fn set_state(object: &Obj, state: *mut c_void) {
+    // SAFETY: says the caller.
+    unsafe { object_setInstanceVariable(object.id(), STATE.as_ptr(), state) };
+}
+
+/// What it keeps, null at first.
+///
+/// # Safety
+/// It is an object of one of our classes.
+pub unsafe fn state(object: Id) -> *mut c_void {
+    let mut state = null_mut();
+    // SAFETY: says the caller.
+    unsafe { object_getInstanceVariable(object, STATE.as_ptr(), &mut state) };
+    state
 }
 
 /// Lets go of what methods returned on the way when `run` is done. Without it that is when the
@@ -371,6 +407,10 @@ mod tests {
             let (yes, no): (bool, bool) =
                 (msg![&object, c"respondsToSelector:", selector(c"half:")], msg![&object, c"respondsToSelector:", selector(c"nope")]);
             assert!(yes && !no);
+            // What an object of ours keeps.
+            assert!(state(object.id()).is_null());
+            set_state(&object, class);
+            assert_eq!(state(object.id()), class);
         }
     }
 

@@ -1,26 +1,25 @@
 //! Turns key presses into the bytes a terminal program expects.
 
-use winit::keyboard::{Key, ModifiersState, NamedKey};
-
 use crate::term::TermMode;
+use crate::window::{Key, Mods, NamedKey};
 
 /// Whether the held Option/Alt keys act as Meta (ESC prefix) under the `option_as_alt` setting.
-/// Only the configured side may; the other one composes characters, as winit does for it.
+/// Only the configured side may; the other one composes characters, as AppKit does for it.
 /// Not every keyboard reports sides; then neither counts as held. Other systems have no composing Option.
 pub fn alt_is_meta(setting: &str, mac: bool, left: bool, right: bool) -> bool {
     match setting {
         _ if !mac => true,
         "left" => left,
         "right" => right,
-        // winit does not look at sides for this one, so neither may we.
+        // The window does not look at sides for this one, so neither may we.
         "both" => true,
         _ => false,
     }
 }
 
 /// `meta` says whether Alt should act as Meta (ESC prefix) rather than compose characters.
-pub fn encode(key: &Key, text: Option<&str>, mods: ModifiersState, meta: bool, mode: TermMode) -> Option<Vec<u8>> {
-    let (shift, ctrl, alt) = (mods.shift_key(), mods.control_key(), mods.alt_key());
+pub fn encode(key: &Key, text: Option<&str>, mods: Mods, meta: bool, mode: TermMode) -> Option<Vec<u8>> {
+    let (shift, ctrl, alt) = (mods.shift(), mods.control(), mods.alt());
     let modifier = 1 + shift as u8 + 2 * alt as u8 + 4 * ctrl as u8;
 
     let cursor = |letter: char| {
@@ -58,18 +57,18 @@ pub fn encode(key: &Key, text: Option<&str>, mods: ModifiersState, meta: bool, m
             NamedKey::Delete => tilde(3),
             NamedKey::PageUp => tilde(5),
             NamedKey::PageDown => tilde(6),
-            NamedKey::F1 => function('P'),
-            NamedKey::F2 => function('Q'),
-            NamedKey::F3 => function('R'),
-            NamedKey::F4 => function('S'),
-            NamedKey::F5 => tilde(15),
-            NamedKey::F6 => tilde(17),
-            NamedKey::F7 => tilde(18),
-            NamedKey::F8 => tilde(19),
-            NamedKey::F9 => tilde(20),
-            NamedKey::F10 => tilde(21),
-            NamedKey::F11 => tilde(23),
-            NamedKey::F12 => tilde(24),
+            NamedKey::F(1) => function('P'),
+            NamedKey::F(2) => function('Q'),
+            NamedKey::F(3) => function('R'),
+            NamedKey::F(4) => function('S'),
+            NamedKey::F(5) => tilde(15),
+            NamedKey::F(6) => tilde(17),
+            NamedKey::F(7) => tilde(18),
+            NamedKey::F(8) => tilde(19),
+            NamedKey::F(9) => tilde(20),
+            NamedKey::F(10) => tilde(21),
+            NamedKey::F(11) => tilde(23),
+            NamedKey::F(12) => tilde(24),
             // Shift+Enter inserts a newline in zsh and in most prompt-style TUIs.
             NamedKey::Enter if shift || alt => "\x1b\r".into(),
             NamedKey::Enter => "\r".into(),
@@ -134,35 +133,35 @@ pub fn paste(text: &str, mode: TermMode) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    fn enc(key: Key, text: Option<&str>, mods: ModifiersState, meta: bool, mode: TermMode) -> String {
+    fn enc(key: Key, text: Option<&str>, mods: Mods, meta: bool, mode: TermMode) -> String {
         String::from_utf8(encode(&key, text, mods, meta, mode).unwrap()).unwrap()
     }
 
     #[test]
     fn keys() {
-        let none = ModifiersState::empty();
+        let none = Mods::empty();
         let normal = TermMode::empty();
         let up = || Key::Named(NamedKey::ArrowUp);
         assert_eq!(enc(up(), None, none, false, normal), "\x1b[A");
         assert_eq!(enc(up(), None, none, false, TermMode::APP_CURSOR), "\x1bOA");
-        assert_eq!(enc(up(), None, ModifiersState::CONTROL, false, TermMode::APP_CURSOR), "\x1b[1;5A");
-        assert_eq!(enc(Key::Named(NamedKey::F5), None, ModifiersState::SHIFT, false, normal), "\x1b[15;2~");
-        assert_eq!(enc(Key::Character("c".into()), Some("\x03"), ModifiersState::CONTROL, false, normal), "\x03");
+        assert_eq!(enc(up(), None, Mods::CONTROL, false, TermMode::APP_CURSOR), "\x1b[1;5A");
+        assert_eq!(enc(Key::Named(NamedKey::F(5)), None, Mods::SHIFT, false, normal), "\x1b[15;2~");
+        assert_eq!(enc(Key::Character("c".into()), Some("\x03"), Mods::CONTROL, false, normal), "\x03");
         assert_eq!(enc(Key::Character("þ".into()), Some("þ"), none, false, normal), "þ");
         // Option composes characters unless it is configured as Meta.
-        assert_eq!(enc(Key::Character("@".into()), Some("@"), ModifiersState::ALT, false, normal), "@");
-        assert_eq!(enc(Key::Character("b".into()), Some("b"), ModifiersState::ALT, true, normal), "\x1bb");
+        assert_eq!(enc(Key::Character("@".into()), Some("@"), Mods::ALT, false, normal), "@");
+        assert_eq!(enc(Key::Character("b".into()), Some("b"), Mods::ALT, true, normal), "\x1bb");
     }
 
     #[test]
     fn option_delete_kills_the_word_after_the_cursor() {
         let normal = TermMode::empty();
         let del = || Key::Named(NamedKey::Delete);
-        assert_eq!(enc(del(), None, ModifiersState::ALT, false, normal), "\x1bd");
-        assert_eq!(enc(Key::Named(NamedKey::Backspace), None, ModifiersState::ALT, false, normal), "\x1b\x7f");
+        assert_eq!(enc(del(), None, Mods::ALT, false, normal), "\x1bd");
+        assert_eq!(enc(Key::Named(NamedKey::Backspace), None, Mods::ALT, false, normal), "\x1b\x7f");
         // Plain and with other modifiers it stays the escape sequence.
-        assert_eq!(enc(del(), None, ModifiersState::empty(), false, normal), "\x1b[3~");
-        assert_eq!(enc(del(), None, ModifiersState::ALT | ModifiersState::SHIFT, false, normal), "\x1b[3;4~");
+        assert_eq!(enc(del(), None, Mods::empty(), false, normal), "\x1b[3~");
+        assert_eq!(enc(del(), None, Mods::ALT | Mods::SHIFT, false, normal), "\x1b[3;4~");
     }
 
     #[test]

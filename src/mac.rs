@@ -2,87 +2,98 @@
 //! out into their own window and dropped back into another one.
 
 use std::ffi::c_void;
-use std::ptr::null_mut;
-
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::Window;
 
 use crate::objc::{Id, Obj, class, list, msg, pool, selector, string, text};
-
-pub fn view(window: &Window) -> Id {
-    match window.window_handle().map(|handle| handle.as_raw()) {
-        Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr(),
-        _ => null_mut(),
-    }
-}
-
-fn ns_window(window: &Window) -> Option<Obj> {
-    // SAFETY: a view, or nil.
-    unsafe { msg![view(window), c"window"] }
-}
+use crate::window::{OptionAsAlt, Window};
 
 /// Gives the title bar the theme's background, without a line below it.
 pub fn blend_title_bar(window: &Window, background: [u8; 3]) {
-    let Some(window) = ns_window(window) else { return };
     let [r, g, b] = background.map(|v| v as f64 / 255.0);
     // NSTitlebarSeparatorStyleNone
     let none = 1isize;
     // SAFETY: as documented.
     unsafe {
         let color: Option<Obj> = msg![class(c"NSColor"), c"colorWithSRGBRed:green:blue:alpha:", r, g, b, 1.0f64];
-        let _: () = msg![&window, c"setBackgroundColor:", color.as_ref()];
-        msg![&window, c"setTitlebarSeparatorStyle:", none]
+        let _: () = msg![window.ns(), c"setBackgroundColor:", color.as_ref()];
+        msg![window.ns(), c"setTitlebarSeparatorStyle:", none]
     }
 }
 
 /// The name on the tab, where there is less room than in the title bar.
 pub fn set_tab_title(window: &Window, title: &str) {
-    let Some(window) = ns_window(window) else { return };
     // SAFETY: a window's tab is an NSWindowTab.
     unsafe {
-        let tab: Option<Obj> = msg![&window, c"tab"];
+        let tab: Option<Obj> = msg![window.ns(), c"tab"];
         msg![tab.as_ref(), c"setTitle:", string(title)]
     }
 }
 
-/// The winit setting for the `option_as_alt` config value.
-pub fn option_as_alt(setting: &str) -> winit::platform::macos::OptionAsAlt {
-    use winit::platform::macos::OptionAsAlt;
+/// The `option_as_alt` config value.
+pub fn option_as_alt(setting: &str) -> OptionAsAlt {
     match setting {
-        "left" => OptionAsAlt::OnlyLeft,
-        "right" => OptionAsAlt::OnlyRight,
+        "left" => OptionAsAlt::Left,
+        "right" => OptionAsAlt::Right,
         "both" => OptionAsAlt::Both,
         _ => OptionAsAlt::None,
     }
 }
 
-/// Add a Window menu to the main menu and make it NSApp's windows menu, so AppKit puts the
-/// window list and its tab items (next tab, move tab to new window, merge all windows) there itself.
-/// The items have no target, so the key window gets them through the responder chain.
-pub fn window_menu() {
+/// The menu bar: the menu every app has, and a Window menu. That is NSApp's windows menu, so AppKit
+/// puts the window list and its tab items (next tab, move tab to new window, merge all windows)
+/// there itself. The items have no target, so the key window or the app gets them.
+pub fn menus() {
     const CONTROL: usize = 1 << 18;
+    const OPTION: usize = 1 << 19;
     const COMMAND: usize = 1 << 20;
-    // SAFETY: as documented; each selector is an NSWindow action taking a sender.
+    // SAFETY: as documented; each selector is an action of NSWindow or NSApplication taking a sender.
     unsafe {
-        let app: Option<Obj> = msg![class(c"NSApplication"), c"sharedApplication"];
-        let Some(main): Option<Obj> = msg![app.as_ref(), c"mainMenu"] else { return };
-        let new: Id = msg![class(c"NSMenu"), c"alloc"];
-        let menu = Obj::own(msg![new, c"initWithTitle:", string("Window")]);
-        let items = [
-            ("Minimize", c"performMiniaturize:", "m", COMMAND),
-            ("Zoom", c"performZoom:", "", 0),
-            ("Enter Full Screen", c"toggleFullScreen:", "f", COMMAND | CONTROL),
-        ];
-        for (title, action, key, mask) in items {
+        let app: Id = msg![class(c"NSApplication"), c"sharedApplication"];
+        let process: Option<Obj> = msg![class(c"NSProcessInfo"), c"processInfo"];
+        let name: Option<Obj> = msg![process.as_ref(), c"processName"];
+        let name = name.map(|name| text(&name)).unwrap_or_default();
+
+        let menu = |title: &str| {
+            let new: Id = msg![class(c"NSMenu"), c"alloc"];
+            Obj::own(msg![new, c"initWithTitle:", string(title)])
+        };
+        let add = |menu: &Option<Obj>, title: &str, action: Id, key: &str, mask: usize| {
             let new: Id = msg![class(c"NSMenuItem"), c"alloc"];
-            let item = Obj::own(msg![new, c"initWithTitle:action:keyEquivalent:", string(title), selector(action), string(key)]);
+            let item = Obj::own(msg![new, c"initWithTitle:action:keyEquivalent:", string(title), action, string(key)]);
             let _: () = msg![item.as_ref(), c"setKeyEquivalentModifierMask:", mask];
             let _: () = msg![menu.as_ref(), c"addItem:", item.as_ref()];
+            item
+        };
+        let line = |menu: &Option<Obj>| {
+            let item: Option<Obj> = msg![class(c"NSMenuItem"), c"separatorItem"];
+            let _: () = msg![menu.as_ref(), c"addItem:", item.as_ref()];
+        };
+        let nothing = std::ptr::null_mut();
+
+        let kubbur = menu("");
+        add(&kubbur, &format!("About {name}"), selector(c"orderFrontStandardAboutPanel:"), "", 0);
+        line(&kubbur);
+        let services = menu("Services");
+        let item = add(&kubbur, "Services", nothing, "", 0);
+        let _: () = msg![item.as_ref(), c"setSubmenu:", services.as_ref()];
+        add(&kubbur, &format!("Hide {name}"), selector(c"hide:"), "h", COMMAND);
+        add(&kubbur, "Hide Others", selector(c"hideOtherApplications:"), "h", OPTION | COMMAND);
+        add(&kubbur, "Show All", selector(c"unhideAllApplications:"), "", 0);
+        line(&kubbur);
+        add(&kubbur, &format!("Quit {name}"), selector(c"terminate:"), "q", COMMAND);
+
+        let window = menu("Window");
+        add(&window, "Minimize", selector(c"performMiniaturize:"), "m", COMMAND);
+        add(&window, "Zoom", selector(c"performZoom:"), "", 0);
+        add(&window, "Enter Full Screen", selector(c"toggleFullScreen:"), "f", COMMAND | CONTROL);
+
+        let bar = menu("");
+        for menu in [&kubbur, &window] {
+            let item = add(&bar, "", nothing, "", 0);
+            let _: () = msg![item.as_ref(), c"setSubmenu:", menu.as_ref()];
         }
-        let item = Obj::own(msg![class(c"NSMenuItem"), c"new"]);
-        let _: () = msg![item.as_ref(), c"setSubmenu:", menu.as_ref()];
-        let _: () = msg![&main, c"addItem:", item.as_ref()];
-        msg![app.as_ref(), c"setWindowsMenu:", menu.as_ref()]
+        let _: () = msg![app, c"setServicesMenu:", services.as_ref()];
+        let _: () = msg![app, c"setMainMenu:", bar.as_ref()];
+        msg![app, c"setWindowsMenu:", window.as_ref()]
     }
 }
 
@@ -90,29 +101,51 @@ pub fn window_menu() {
 pub fn add_tab(parent: &Window, child: &Window) {
     // NSWindowAbove
     let above = 1isize;
-    if let (Some(parent), Some(child)) = (ns_window(parent), ns_window(child)) {
-        // SAFETY: two windows.
-        unsafe { msg![&parent, c"addTabbedWindow:ordered:", &child, above] }
+    // SAFETY: two windows.
+    unsafe { msg![parent.ns(), c"addTabbedWindow:ordered:", child.ns(), above] }
+}
+
+/// The windows in the tab bar of this one, in order. None without a tab bar.
+fn tabs(window: &Window) -> Vec<Obj> {
+    // SAFETY: a list of windows, or nil.
+    unsafe {
+        let tabs: Option<Obj> = msg![window.ns(), c"tabbedWindows"];
+        tabs.map(|tabs| list(&tabs)).unwrap_or_default()
+    }
+}
+
+/// Goes to a tab by its number from 0. Like browsers, 8 is always the last tab.
+pub fn select_tab(window: &Window, index: usize) {
+    let tabs = tabs(window);
+    let Some(tab) = (if index == 8 { tabs.last() } else { tabs.get(index) }) else { return };
+    // SAFETY: as documented; the tab is in the group.
+    unsafe {
+        let group: Option<Obj> = msg![window.ns(), c"tabGroup"];
+        msg![group.as_ref(), c"setSelectedWindow:", tab]
+    }
+}
+
+pub fn cycle_tab(window: &Window, forward: bool) {
+    // SAFETY: as documented.
+    unsafe {
+        match forward {
+            true => msg![window.ns(), c"selectNextTab:", None::<&Obj>],
+            false => msg![window.ns(), c"selectPreviousTab:", None::<&Obj>],
+        }
     }
 }
 
 /// Which of `windows` share a tab bar: indices into `windows`, groups in order of their first
 /// window, each group in tab order. A window without a tab bar is a group of one.
 pub fn groups(windows: &[&Window]) -> Vec<Vec<usize>> {
-    let ns: Vec<Option<Obj>> = windows.iter().map(|w| ns_window(w)).collect();
-    let index_of = |other: &Obj| ns.iter().position(|w| w.as_ref().is_some_and(|w| w.id() == other.id()));
+    let index_of = |other: &Obj| windows.iter().position(|w| w.ns().id() == other.id());
     let mut done = vec![false; windows.len()];
     let mut groups = Vec::new();
     for first in 0..windows.len() {
         if done[first] {
             continue;
         }
-        // SAFETY: a list of windows, or nil.
-        let tabbed = unsafe {
-            let tabbed: Option<Obj> = msg![ns[first].as_ref(), c"tabbedWindows"];
-            tabbed.map(|tabbed| list(&tabbed)).unwrap_or_default()
-        };
-        let mut group: Vec<usize> = tabbed.iter().filter_map(index_of).filter(|i| !done[*i]).collect();
+        let mut group: Vec<usize> = tabs(windows[first]).iter().filter_map(index_of).filter(|i| !done[*i]).collect();
         if !group.contains(&first) {
             group.push(first);
         }
@@ -124,7 +157,7 @@ pub fn groups(windows: &[&Window]) -> Vec<Vec<usize>> {
     groups
 }
 
-/// The system clipboard, with the same calls as arboard's so main.rs does not care which it has.
+/// The system clipboard.
 pub struct Clipboard;
 
 // What the constants of AppKit's say, NSPasteboardTypeString among them.
