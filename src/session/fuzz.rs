@@ -5,13 +5,11 @@
 //!   KUBBUR_FUZZ_FROM=0 KUBBUR_FUZZ_SEEDS=100000 cargo test random_input -- --nocapture
 //! A failure names its seed; KUBBUR_FUZZ_FROM=<seed> KUBBUR_FUZZ_SEEDS=1 runs just that one.
 
-use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point, Side};
-use alacritty_terminal::selection::{Selection, SelectionType};
-
 use super::*;
 use crate::osc::{Scanner, Segment};
 use crate::search::Search;
+use crate::term::grid::{Flags, Scroll};
+use crate::term::select::{Selection, SelectionType, Side};
 
 pub(crate) struct Rng(pub u64);
 
@@ -135,7 +133,6 @@ fn poke_op(op: usize, rng: &mut Rng, state: &mut State, search: &mut Search) {
             state.resize(size);
         },
         1 => {
-            state.tidy_all();
             let id = state.blocks.last().map_or(0, |b| b.id).saturating_sub(rng.below(4) as u64);
             let id = if rng.below(8) == 0 { u64::MAX } else { id };
             if let Some(r) = blocks::range(&state.term, id) {
@@ -154,8 +151,6 @@ fn poke_op(op: usize, rng: &mut Rng, state: &mut State, search: &mut Search) {
             let _ = blocks::neighbour(&state.term, &state.blocks, from, rng.below(2) == 0);
         },
         4 => {
-            state.tidy_all();
-            // The window offers these three; block selection can panic in alacritty_terminal 0.26 (not reachable).
             let kind = [SelectionType::Simple, SelectionType::Semantic, SelectionType::Lines][rng.below(3)];
             let point = |rng: &mut Rng| Point::new(line(rng), Column(rng.below(columns)));
             let side = |rng: &mut Rng| if rng.below(2) == 0 { Side::Left } else { Side::Right };
@@ -164,8 +159,7 @@ fn poke_op(op: usize, rng: &mut Rng, state: &mut State, search: &mut Search) {
             state.term.selection = Some(selection);
         },
         5 => {
-            state.tidy_all();
-            let _ = state.term.selection_to_string();
+            let _ = state.term.selected_text();
             if rng.below(3) == 0 {
                 state.term.selection = None;
             }
@@ -176,7 +170,7 @@ fn poke_op(op: usize, rng: &mut Rng, state: &mut State, search: &mut Search) {
         },
         7 => {
             // Cmd+K
-            state.clear_history();
+            state.term.clear_history();
             state.changes += 1;
             if rng.below(2) == 0 {
                 state.drop_history_on_clear();
@@ -208,22 +202,32 @@ fn poke_op(op: usize, rng: &mut Rng, state: &mut State, search: &mut Search) {
 /// The reading the renderer does each frame.
 fn draw(state: &State) {
     let term = &state.term;
-    let content = term.renderable_content();
-    let offset = content.display_offset as i32;
-    let selection = content.selection;
+    let offset = term.grid().display_offset() as i32;
+    let selection = term.selection.as_ref().and_then(|s| s.range(term));
+    let _ = term.cursor();
     for row in 0..term.screen_lines() {
         let line = Line(row as i32 - offset);
         let _ = blocks::row_tag(term, line);
         for column in 0..term.columns() {
             let cell = &term.grid()[line][Column(column)];
-            let _ = cell.zerowidth().map(|z| z.len());
+            let _ = (cell.marks().len(), cell.link().map(str::len));
             let _ = selection.is_some_and(|s| s.contains(Point::new(line, Column(column))));
         }
     }
-    for cell in term.renderable_content().display_iter {
-        let _ = cell.cell.hyperlink().map(|h| h.uri().len());
-    }
     let _ = blocks::typed_text(term, state.input.0, state.input.1);
+}
+
+/// Both halves of a wide character, or neither.
+fn check_wide(state: &State) {
+    let grid = state.term.grid();
+    for line in grid.topmost_line().0..=grid.bottommost_line().0 {
+        let cells = grid[Line(line)].cells();
+        for (column, cell) in cells.iter().enumerate() {
+            let next = cells.get(column + 1).is_some_and(|next| next.flags.contains(Flags::WIDE_CHAR_SPACER));
+            assert_eq!(cell.flags.contains(Flags::WIDE_CHAR), next, "line {line}, column {column}");
+        }
+        assert!(!cells[0].flags.contains(Flags::WIDE_CHAR_SPACER), "line {line}");
+    }
 }
 
 /// What panicked, if anything: a seed to rerun.
@@ -273,6 +277,7 @@ fn run(seed: u64) {
         poke(&mut rng, &mut state, &mut search);
         poke(&mut rng, &mut state, &mut search);
         while sent.try_recv().is_ok() {}
+        check_wide(&state);
         assert!(state.term.grid().history_size() <= 200);
     }
     draw(&state);
@@ -416,7 +421,6 @@ fn replies_from_the_ask_tool_become_one_safe_line() {
 
 #[test]
 fn any_key_encodes_or_is_ignored() {
-    use alacritty_terminal::term::TermMode;
     use winit::keyboard::{Key, ModifiersState, NamedKey};
     const NAMED: &[NamedKey] = &[
         NamedKey::ArrowLeft, NamedKey::ArrowUp, NamedKey::Home, NamedKey::End, NamedKey::Insert, NamedKey::Delete, NamedKey::PageUp,
@@ -435,7 +439,10 @@ fn any_key_encodes_or_is_ignored() {
                 mods |= flag;
             }
         }
-        let mode = TermMode::from_bits_truncate(rng.next() as u32);
+        let mut mode = TermMode::empty();
+        for flag in [TermMode::APP_CURSOR, TermMode::BRACKETED_PASTE, TermMode::ALT_SCREEN] {
+            mode.set(flag, rng.below(2) == 0);
+        }
         let _ = crate::keys::encode(&key, text, mods, rng.below(2) == 0, mode);
         let pasted: String = (0..rng.below(8)).map(|_| *rng.pick(TEXT)).collect();
         let bytes = crate::keys::paste(&pasted, mode);

@@ -63,10 +63,7 @@ fn login_path() -> &'static str {
 fn run(mut cmd: Command, input: &str, timeout: Duration, cancel: &AtomicBool) -> Result<String, String> {
     // Own session: an interactive shell must not touch a terminal we were started from.
     unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
+        cmd.pre_exec(crate::sys::new_session);
     }
     let name = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
@@ -101,7 +98,7 @@ fn run(mut cmd: Command, input: &str, timeout: Duration, cancel: &AtomicBool) ->
     let stderr = collect(Box::new(child.stderr.take().unwrap()));
     // Negative pid: the whole process group, which setsid made ours.
     let stop = |child: &mut std::process::Child| {
-        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        crate::sys::kill(-(child.id() as i32), crate::sys::SIGKILL);
         let _ = child.wait();
     };
 

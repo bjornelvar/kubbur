@@ -7,11 +7,8 @@
 use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::Term;
-use alacritty_terminal::term::cell::Flags;
-
+use crate::term::Term;
+use crate::term::grid::{Column, Flags, Line, Point};
 use crate::{blocks, numbers};
 
 /// How soon after one scan the next may start, so a flood of output stays cheap.
@@ -37,7 +34,7 @@ fn fold(c: char, exact: bool) -> char {
 
 /// Every match of `query` on `lines`, oldest first. Ignores case unless the query has a
 /// capital. Soft-wrapped rows are joined, and the spacer cells of wide characters skipped.
-pub fn find<T>(term: &Term<T>, query: &str, lines: RangeInclusive<Line>) -> Vec<Match> {
+pub fn find(term: &Term, query: &str, lines: RangeInclusive<Line>) -> Vec<Match> {
     let exact = query.chars().any(char::is_uppercase);
     let needle: Vec<char> = query.chars().map(|c| fold(c, exact)).collect();
     let mut found = Vec::new();
@@ -52,12 +49,12 @@ pub fn find<T>(term: &Term<T>, query: &str, lines: RangeInclusive<Line>) -> Vec<
             let cell = &row[Column(c)];
             // Nor line numbers, and what is below them.
             let number = cell.c != numbers::TAB && numbers::shown(cell.c).is_some();
-            if !number && !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            if !number && !cell.flags.intersects(Flags::SPACERS) {
                 text.push(fold(cell.c, exact));
                 at.push(Point::new(Line(l), Column(c)));
             }
         }
-        if l == lines.end().0 || !row[term.last_column()].flags.contains(Flags::WRAPLINE) {
+        if l == lines.end().0 || !row.wraps() {
             let mut i = 0;
             while i + needle.len() <= text.len() {
                 if text[i..].starts_with(&needle) {
@@ -110,7 +107,7 @@ impl Search {
 
     /// Find everything again. With `keep`, stay on the match that was current, or the
     /// nearest one; otherwise start from the newest.
-    pub fn scan<T>(&mut self, term: &Term<T>, changes: u64, keep: bool) {
+    pub fn scan(&mut self, term: &Term, changes: u64, keep: bool) {
         let anchor = self.matches.get(self.current).filter(|_| keep).map(|m| self.absolute(m.start));
         let lines = match self.block {
             Some(id) => blocks::range(term, id).map(|r| r.start..=r.end),
@@ -132,7 +129,7 @@ impl Search {
     }
 
     /// Move to the next match, older or newer, wrapping round. Rescans first if needed.
-    pub fn step<T>(&mut self, term: &Term<T>, changes: u64, older: bool) {
+    pub fn step(&mut self, term: &Term, changes: u64, older: bool) {
         if self.stale(changes) {
             self.scan(term, changes, true);
         }
@@ -185,21 +182,18 @@ impl Search {
 
 #[cfg(test)]
 mod tests {
-    use alacritty_terminal::event::VoidListener;
-    use alacritty_terminal::term::Config;
-    use alacritty_terminal::vte::ansi::Processor;
-
     use super::*;
-    use crate::session::Size;
+    use crate::term::parser::Processor;
+    use crate::term::{SEPARATORS, Size};
 
-    fn term(columns: usize, rows: usize, input: &str) -> Term<VoidListener> {
-        let mut term = Term::new(Config::default(), &Size { columns, rows }, VoidListener);
-        let mut parser: Processor = Processor::new();
+    fn term(columns: usize, rows: usize, input: &str) -> Term {
+        let mut term = Term::new(Size { columns, rows }, 10_000, SEPARATORS.into());
+        let mut parser = Processor::new();
         parser.advance(&mut term, input.as_bytes());
         term
     }
 
-    fn all(term: &Term<VoidListener>, query: &str) -> Vec<((i32, usize), (i32, usize))> {
+    fn all(term: &Term, query: &str) -> Vec<((i32, usize), (i32, usize))> {
         let lines = term.topmost_line()..=term.bottommost_line();
         let at = |p: Point| (p.line.0, p.column.0);
         find(term, query, lines).iter().map(|m| (at(m.start), at(m.end))).collect()
@@ -285,13 +279,13 @@ mod tests {
     #[test]
     fn follows_new_output() {
         let mut t = term(20, 3, "x1\r\nfoo\r\nx2\r\nx3");
-        let mut p: Processor = Processor::new();
+        let mut p = Processor::new();
         let mut s = Search::new(None);
         s.query = "x".into();
         s.scan(&t, 0, false);
         s.step(&t, 0, true);
         let before = s.current(t.grid().history_size()).unwrap();
-        let text = |t: &Term<VoidListener>, m: Match| t.bounds_to_string(m.start, m.end);
+        let text = |t: &Term, m: Match| t.text(m.start, m.end);
         assert_eq!(text(&t, before), "x");
         assert_eq!(before.start.line, Line(1));
         // Output scrolls everything up; the moved match is still the same text.

@@ -11,13 +11,8 @@ pub fn today(shown: &mut Option<i64>) -> Option<String> {
 
 /// Days since 1970 by the clock on the wall.
 fn day() -> i64 {
-    // SAFETY: both are given valid pointers, and a zeroed tm is a valid one to fill in.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut local = std::mem::zeroed::<libc::tm>();
-        libc::localtime_r(&now, &mut local);
-        (now + local.tm_gmtoff).div_euclid(86_400)
-    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64);
+    (now + crate::sys::clock_offset(now)).div_euclid(86_400)
 }
 
 fn once(shown: &mut Option<i64>, day: i64) -> Option<String> {

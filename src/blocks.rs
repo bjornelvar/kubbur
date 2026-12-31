@@ -1,25 +1,18 @@
 //! Command blocks.
 //!
 //! Every cell drawn between "prompt start" and "command start" carries the
-//! block's id, stored in the cell's hyperlink slot. Because the tag lives in the
-//! grid, it follows the text through scrolling, reflow and scrollback eviction
+//! block's id. Because the tag lives in the grid, it follows the text through scrolling, reflow and scrollback eviction
 //! without any bookkeeping. A block's output is simply everything between its
 //! own tagged rows and the next block's.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::Term;
-use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
-
 use crate::numbers;
 use crate::osc::Source;
+use crate::term::Term;
+use crate::term::grid::{Cell, Column, Flags, Line, Point};
 
-/// Starts with a control character, which the parser drops from an OSC 8 link, so
-/// no program can produce a tag by printing one.
-const SCHEME: &str = "\u{1}kubbur-block:";
 /// Metadata kept per tab; far more than fits in the default scrollback.
 const MAX_BLOCKS: usize = 20_000;
 
@@ -157,30 +150,17 @@ impl Blocks {
     }
 }
 
-/// `part` is 0 for the prompt itself. What is typed after it counts up from 1,
-/// once per time the prompt is drawn, so stale copies can be told apart.
-pub fn tag(id: u64, part: u32) -> Hyperlink {
-    Hyperlink::new(Some(id.to_string()), format!("{SCHEME}{id}:{part}"))
-}
-
-fn cell_part(cell: &Cell) -> Option<(u64, u32)> {
-    cell.extra.as_ref()?;
-    let link = cell.hyperlink()?;
-    let (id, part) = link.uri().strip_prefix(SCHEME)?.split_once(':')?;
-    Some((id.parse().ok()?, part.parse().ok()?))
-}
-
 pub fn cell_tag(cell: &Cell) -> Option<u64> {
-    cell_part(cell).map(|(id, _)| id)
+    cell.tag().map(|(id, _)| id)
 }
 
 /// The command as it appears on screen, for shells that don't report it.
-pub fn typed_text<T>(term: &Term<T>, id: u64, part: u32) -> String {
+pub fn typed_text(term: &Term, id: u64, part: u32) -> String {
     let mut lines: Vec<String> = Vec::new();
     let top = term.topmost_line().0;
     for l in (top..=term.grid().cursor.point.line.0).rev() {
         let row = &term.grid()[Line(l)];
-        let cells = (0..term.columns()).map(|c| &row[Column(c)]).filter(|c| cell_part(c) == Some((id, part)));
+        let cells = (0..term.columns()).map(|c| &row[Column(c)]).filter(|c| c.tag() == Some((id, part)));
         let text: String =
             cells.filter(|c| !c.flags.contains(Flags::WIDE_CHAR_SPACER)).map(|c| c.c).collect();
         if text.is_empty() {
@@ -189,7 +169,7 @@ pub fn typed_text<T>(term: &Term<T>, id: u64, part: u32) -> String {
             }
             break;
         }
-        if row[term.last_column()].flags.contains(Flags::WRAPLINE) && !lines.is_empty() {
+        if row.wraps() && !lines.is_empty() {
             lines[0].insert_str(0, &text);
         } else {
             lines.insert(0, text);
@@ -203,9 +183,9 @@ pub fn typed_text<T>(term: &Term<T>, id: u64, part: u32) -> String {
 ///
 /// Counted from the cursor, not from the start of the line: after a resize zsh draws the prompt
 /// again under the same tag. Too many is fine, the shell stops at either end of what is typed.
-pub fn typed_distance<T>(term: &Term<T>, tag: (u64, u32), mut to: Point) -> Option<i32> {
+pub fn typed_distance(term: &Term, tag: (u64, u32), mut to: Point) -> Option<i32> {
     let columns = term.columns();
-    let tagged = |line: i32, c: usize| cell_part(&term.grid()[Line(line)][Column(c)]) == Some(tag);
+    let tagged = |line: i32, c: usize| term.grid()[Line(line)][Column(c)].tag() == Some(tag);
     // The columns a row's text is in, up to the first gap: a right-hand prompt comes after one.
     let text = |line: i32| {
         let start = (0..columns).find(|c| tagged(line, *c))?;
@@ -237,8 +217,8 @@ pub fn typed_distance<T>(term: &Term<T>, tag: (u64, u32), mut to: Point) -> Opti
         }
         count += broken as i32;
         for cell in cells.map(|c| &row[Column(c)]) {
-            if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-                count += 1 + cell.zerowidth().map_or(0, |marks| marks.len() as i32);
+            if !cell.flags.intersects(Flags::SPACERS) {
+                count += 1 + cell.marks().len() as i32;
             }
         }
     }
@@ -246,14 +226,14 @@ pub fn typed_distance<T>(term: &Term<T>, tag: (u64, u32), mut to: Point) -> Opti
 }
 
 /// Block id of a prompt row, or None for output rows.
-pub fn row_tag<T>(term: &Term<T>, line: Line) -> Option<u64> {
+pub fn row_tag(term: &Term, line: Line) -> Option<u64> {
     let row = &term.grid()[line];
     // The first cell can be missing its tag when a prompt starts with a cursor move.
     cell_tag(&row[Column(0)]).or_else(|| cell_tag(&row[Column(1)]))
 }
 
 /// Which block a row belongs to.
-pub fn block_at<T>(term: &Term<T>, line: Line) -> Option<u64> {
+pub fn block_at(term: &Term, line: Line) -> Option<u64> {
     let top = term.topmost_line().0;
     (top..=line.0).rev().find_map(|l| row_tag(term, Line(l)))
 }
@@ -268,7 +248,7 @@ pub struct Range {
     pub end: Line,
 }
 
-pub fn range<T>(term: &Term<T>, id: u64) -> Option<Range> {
+pub fn range(term: &Term, id: u64) -> Option<Range> {
     let mut end = term.bottommost_line();
     let (mut start, mut last_prompt) = (None, None);
     for l in (term.topmost_line().0..=end.0).rev() {
@@ -285,20 +265,17 @@ pub fn range<T>(term: &Term<T>, id: u64) -> Option<Range> {
     Some(Range { start: start?, output: last_prompt? + 1, end })
 }
 
-pub fn output_text<T>(term: &Term<T>, id: u64) -> Option<String> {
+pub fn output_text(term: &Term, id: u64) -> Option<String> {
     let r = range(term, id)?;
     if r.output > r.end {
         return Some(String::new());
     }
-    let text = term.bounds_to_string(
-        Point::new(r.output, Column(0)),
-        Point::new(r.end, term.last_column()),
-    );
+    let text = term.text(Point::new(r.output, Column(0)), Point::new(r.end, term.last_column()));
     Some(text.trim_end().to_string())
 }
 
 /// A block's command and output, for the clipboard. The command is kept exactly as it was.
-pub fn copy_text<T>(term: &Term<T>, block: &Block) -> Option<String> {
+pub fn copy_text(term: &Term, block: &Block) -> Option<String> {
     let parts = [block.command.clone(), output_text(term, block.id).map(|text| without_icons(&text))];
     let parts: Vec<String> = parts.into_iter().flatten().filter(|text| !text.is_empty()).collect();
     (!parts.is_empty()).then(|| parts.join("\n"))
@@ -327,7 +304,7 @@ pub fn without_icons(text: &str) -> String {
 }
 
 /// The nearest block that ran a command, before or after `from`.
-pub fn neighbour<T>(term: &Term<T>, blocks: &Blocks, from: Option<u64>, back: bool) -> Option<u64> {
+pub fn neighbour(term: &Term, blocks: &Blocks, from: Option<u64>, back: bool) -> Option<u64> {
     let mut seen = Vec::new();
     for l in term.topmost_line().0..=term.bottommost_line().0 {
         if let Some(t) = row_tag(term, Line(l))

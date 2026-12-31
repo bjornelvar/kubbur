@@ -173,7 +173,7 @@ impl Gpu {
     pub fn atlas(&mut self, size: u32) {
         match atlas_texture(&self.device, size) {
             Some(atlas) => self.atlas = atlas,
-            None => log::error!("could not create the glyph atlas"),
+            None => crate::error!("could not create the glyph atlas"),
         }
     }
 
@@ -227,7 +227,6 @@ impl Gpu {
                 return false;
             }
             target.misses = 0;
-            log::warn!("no drawable for a window");
             return true;
         };
         target.misses = 0;
@@ -244,7 +243,7 @@ impl Gpu {
             match quad_buffer(&self.device, quads.len().next_power_of_two()) {
                 Some(buffer) => slot.buffer = buffer,
                 None => {
-                    log::error!("could not grow the quad buffer");
+                    crate::error!("could not grow the quad buffer");
                     return true;
                 },
             }
@@ -264,11 +263,11 @@ impl Gpu {
         color.setClearColor(MTLClearColor { red, green, blue, alpha: 1.0 });
 
         let Some(commands) = self.queue.commandBuffer() else {
-            log::error!("could not create a Metal command buffer");
+            crate::error!("could not create a Metal command buffer");
             return true;
         };
         let Some(encoder) = commands.renderCommandEncoderWithDescriptor(&pass) else {
-            log::error!("could not create a Metal encoder");
+            crate::error!("could not create a Metal encoder");
             return true;
         };
         // The size of what is drawn into, whatever the window says.
@@ -331,7 +330,7 @@ impl Target {
 fn finished(commands: &ProtocolObject<dyn MTLCommandBuffer>) -> bool {
     if commands.status() == MTLCommandBufferStatus::Error {
         let reason = commands.error().map(|e| e.localizedDescription().to_string());
-        log::error!("the GPU could not draw a frame: {}", reason.unwrap_or_default());
+        crate::error!("the GPU could not draw a frame: {}", reason.unwrap_or_default());
         return true;
     }
     commands.status() == MTLCommandBufferStatus::Completed

@@ -5,6 +5,8 @@
 
 use std::path::PathBuf;
 
+use crate::term::parser::find;
+
 /// What our own integration sends of a command at most, in characters before encoding.
 const MAX_COMMAND: usize = 8000;
 
@@ -67,7 +69,7 @@ impl Scanner {
     fn process(&mut self, buf: &[u8], emit: &mut impl FnMut(Segment)) {
         let mut start = 0;
         let mut from = 0;
-        while let Some(offset) = memchr::memchr(0x1b, &buf[from..]) {
+        while let Some(offset) = find(&buf[from..], |b| b == 0x1b) {
             let esc = from + offset;
             match classify(&buf[esc..]) {
                 Found::Other => from = esc + 1,
@@ -108,7 +110,7 @@ fn classify(rest: &[u8]) -> Found {
     let Some(prefix_len) = prefix_len else { return Found::Other };
 
     let body = &rest[prefix_len..];
-    let Some(end) = memchr::memchr2(0x07, 0x1b, body) else {
+    let Some(end) = find(body, |b| b == 0x07 || b == 0x1b) else {
         return if rest.len() > MAX_LEN { Found::Other } else { Found::Partial };
     };
     let terminator = match (body[end], body.get(end + 1)) {

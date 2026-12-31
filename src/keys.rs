@@ -1,7 +1,8 @@
 //! Turns key presses into the bytes a terminal program expects.
 
-use alacritty_terminal::term::TermMode;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+use crate::term::TermMode;
 
 /// Whether the held Option/Alt keys act as Meta (ESC prefix) under the `option_as_alt` setting.
 /// Only the configured side may; the other one composes characters, as winit does for it.

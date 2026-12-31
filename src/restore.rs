@@ -2,7 +2,6 @@
 //! The file is a launch config, written whenever something relevant changes.
 
 use std::fs::File;
-use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
 use crate::config::{self, Launch, LaunchTab, LaunchWindow};
@@ -51,7 +50,7 @@ impl Saver {
         let done = if text.is_empty() { remove(&path) } else { write_atomically(&path, &text) };
         match done {
             Ok(()) => self.last = text,
-            Err(e) => log::warn!("could not save the open tabs: {e}"),
+            Err(e) => crate::error!("could not save the open tabs: {e}"),
         }
     }
 }
@@ -79,9 +78,8 @@ impl Closed {
 fn take_lock(dir: &std::path::Path) -> Option<File> {
     std::fs::create_dir_all(dir).ok()?;
     let file = File::options().create(true).append(true).open(dir.join("session.lock")).ok()?;
-    // SAFETY: the descriptor is open. Not inherited by shells: Rust opens files close-on-exec.
-    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-    locked.then_some(file)
+    // Not inherited by shells: Rust opens files close-on-exec.
+    crate::sys::lock(&file).then_some(file)
 }
 
 fn remove(path: &std::path::Path) -> std::io::Result<()> {

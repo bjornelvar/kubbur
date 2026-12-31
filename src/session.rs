@@ -6,25 +6,23 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::process::Command;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
-
-use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
-use alacritty_terminal::grid::{Dimensions, GridCell, Scroll};
-use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{self, Term, TermMode};
-use alacritty_terminal::tty::{self, EventedPty, Pty};
-use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor};
 
 use crate::blocks::{self, Blocks};
 use crate::config::{self, Config};
 use crate::notify::{self, Note};
 use crate::numbers::{self, Numbers};
 use crate::osc::{Mark, Scanner, Segment};
+use crate::pty::Pty;
+use crate::sys;
+pub use crate::term::Size;
+use crate::term::grid::{Column, Line, Point};
+use crate::term::parser::Processor;
+use crate::term::{self, Event, Term, TermMode};
 
 /// Bytes parsed per lock, so a flood of output cannot starve drawing.
 const READ_SIZE: usize = 64 * 1024;
@@ -72,14 +70,12 @@ pub struct Listener {
     /// Bytes of replies sent and not yet written.
     replies: Arc<AtomicUsize>,
     waiting: Arc<AtomicUsize>,
-    /// The title the program set last. Only that one matters, so it is not sent as an event.
-    title: Arc<Mutex<Option<String>>>,
     notify: Arc<NotifyFn>,
 }
 
 impl Listener {
     fn new(writer: Sender<Out>, notify: Arc<NotifyFn>) -> Self {
-        Self { writer, replies: Arc::default(), waiting: Arc::default(), title: Arc::default(), notify }
+        Self { writer, replies: Arc::default(), waiting: Arc::default(), notify }
     }
 
     fn tell(&self, notice: impl FnOnce(Waiting) -> Notice) {
@@ -98,42 +94,26 @@ impl Listener {
     }
 }
 
-impl EventListener for Listener {
-    fn send_event(&self, event: Event) {
-        match event {
-            Event::PtyWrite(text) => self.reply(text),
-            Event::Title(title) => *self.title.lock().unwrap() = Some(title),
-            Event::ResetTitle => *self.title.lock().unwrap() = None,
-            Event::ClipboardStore(..) | Event::ColorRequest(..) | Event::TextAreaSizeRequest(_) | Event::Bell => {
-                self.tell(|waiting| Notice::Term(event, waiting));
-            },
-            _ => {},
-        }
-    }
+/// A lock that goes to whoever asked first. Without it the thread that reads a flood of output
+/// takes it again and again, and drawing waits.
+pub struct FairMutex<T> {
+    data: Mutex<T>,
+    next: Mutex<()>,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Size {
-    pub columns: usize,
-    pub rows: usize,
-}
-
-impl Dimensions for Size {
-    fn total_lines(&self) -> usize {
-        self.rows
+impl<T> FairMutex<T> {
+    fn new(data: T) -> Self {
+        Self { data: Mutex::new(data), next: Mutex::new(()) }
     }
 
-    fn screen_lines(&self) -> usize {
-        self.rows
-    }
-
-    fn columns(&self) -> usize {
-        self.columns
+    pub fn lock(&self) -> MutexGuard<'_, T> {
+        let _next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+        self.data.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 pub struct State {
-    pub term: Term<Listener>,
+    pub term: Term,
     pub blocks: Blocks,
     pub cwd: Option<PathBuf>,
     /// Counts every change to the screen or scrollback, so search knows when to rescan.
@@ -155,10 +135,9 @@ pub struct State {
 impl State {
     fn new(size: Size, scrollback: usize, listener: Listener, queued: Vec<String>) -> Self {
         // A double click takes a word without the number or tab before it.
-        let semantic_escape_chars = format!("{}{}{}", term::SEMANTIC_ESCAPE_CHARS, numbers::SPACE, numbers::TAB);
-        let config = term::Config { scrolling_history: scrollback, semantic_escape_chars, ..Default::default() };
+        let separators = format!("{}{}{}", term::SEPARATORS, numbers::SPACE, numbers::TAB);
         Self {
-            term: Term::new(config, &size, listener.clone()),
+            term: Term::new(size, scrollback, separators),
             blocks: Blocks::default(),
             cwd: None,
             changes: 0,
@@ -176,13 +155,6 @@ impl State {
     pub fn resize(&mut self, size: Size) {
         self.changes += 1;
         self.term.resize(size);
-        self.tidy_all();
-    }
-
-    /// Throws the scrollback away. Goes through the emulator's own clear, so a selection
-    /// made in what is gone goes too; copying it would index lines that no longer exist.
-    pub fn clear_history(&mut self) {
-        self.term.clear_screen(ClearMode::Saved);
     }
 
     /// Forget what the shell's next "clear screen" pushes into scrollback.
@@ -201,50 +173,19 @@ impl State {
             Segment::Mark(mark) => self.mark(mark),
         });
         self.scanner = scanner;
-        self.settle();
+        self.pass_on();
         if self.drop_history && self.term.grid().history_size() > 0 {
-            self.clear_history();
+            self.term.clear_history();
             self.drop_history = false;
         }
     }
 
-    /// Puts right what alacritty_terminal leaves behind that would crash drawing. Scrolling part of
-    /// the screen (delete line below the top) moves the view of a user who has scrolled back, yet
-    /// adds nothing to the history: the view then points past it.
-    fn settle(&mut self) {
-        let grid = self.term.grid();
-        if grid.display_offset() > grid.history_size() {
-            self.term.scroll_display(Scroll::Delta(0));
-        }
-        self.tidy(self.term.screen_lines());
-    }
-
-    /// alacritty_terminal can leave the second half of a wide character alone in column 0
-    /// (delete character there), and then steps back from it without checking: the cursor,
-    /// selecting and copying all panic, which aborts every tab. Nothing draws the half, so
-    /// blank it. Only the screen is looked at after each read; this does the scrollback too,
-    /// for when the user picks text. Copying also reads the line before the last one it copies
-    /// when a wide character did not fit at that line's end, and the oldest line has none:
-    /// its marker is blanked as well.
-    pub fn tidy_all(&mut self) {
-        self.tidy(self.term.screen_lines() + self.term.history_size());
-        let (top, last) = (self.term.topmost_line(), self.term.last_column());
-        let cell = &mut self.term.grid_mut()[top][last];
-        if cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
-            cell.flags.remove(Flags::LEADING_WIDE_CHAR_SPACER);
-            cell.c = ' ';
-        }
-    }
-
-    /// The last `rows` rows, counting from the bottom of the screen.
-    fn tidy(&mut self, rows: usize) {
-        let grid = self.term.grid_mut();
-        let bottom = grid.screen_lines() as i32 - 1;
-        for line in (bottom + 1 - rows as i32)..=bottom {
-            let cell = &mut grid[Line(line)][Column(0)];
-            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                cell.flags.remove(Flags::WIDE_CHAR_SPACER);
-                cell.c = ' ';
+    /// What programs have asked for goes to the window, or back to them.
+    fn pass_on(&mut self) {
+        for event in self.term.take_events() {
+            match event {
+                Event::Reply(text) => self.listener.reply(text),
+                event => self.listener.tell(|waiting| Notice::Term(event, waiting)),
             }
         }
     }
@@ -263,7 +204,7 @@ impl State {
     /// Shows what a synchronized update is still holding back.
     fn expire_sync(&mut self) {
         self.parser.stop_sync(&mut self.term);
-        self.settle();
+        self.pass_on();
         self.changes += 1;
     }
 
@@ -272,7 +213,7 @@ impl State {
     fn close_gap(&mut self) {
         let grid = self.term.grid();
         let top = &grid[Line(0)];
-        if grid.cursor.point == Point::new(Line(1), Column(0)) && (0..grid.columns()).all(|c| top[Column(c)].is_empty()) {
+        if grid.cursor.point == Point::new(Line(1), Column(0)) && top.is_empty() {
             self.term.goto(0, 0);
         }
     }
@@ -282,12 +223,12 @@ impl State {
     fn lift_prompt(&mut self) {
         let grid = self.term.grid();
         let cursor = grid.cursor.point;
-        let blank = |line| (0..grid.columns()).all(|c| grid[Line(line)][Column(c)].is_empty());
+        let blank = |line| grid[Line(line)].is_empty();
         if grid.history_size() == 0 && cursor.line >= Line(1) && blank(0) && !blank(1) {
             self.term.goto(0, 0);
             self.term.delete_lines(1);
             // Where the blank line went.
-            self.clear_history();
+            self.term.clear_history();
             self.term.goto(cursor.line.0 - 1, cursor.column.0);
         }
     }
@@ -311,14 +252,14 @@ impl State {
             Mark::PromptStart(source) => {
                 self.close_gap();
                 self.input = (self.blocks.begin(source), 0);
-                self.set_tag(Some(self.input));
+                self.term.set_tag(Some(self.input));
             },
             Mark::InputReady => {
                 if !self.blocks.at_prompt() {
                     return;
                 }
                 self.input.1 += 1;
-                self.set_tag(Some(self.input));
+                self.term.set_tag(Some(self.input));
                 // Drawn again after a resize, say: not a new prompt.
                 if self.input.1 > 1 {
                     return;
@@ -330,13 +271,13 @@ impl State {
             },
             Mark::CommandStart(command) => {
                 self.drop_history = false;
-                self.set_tag(None);
+                self.term.set_tag(None);
                 let command = command
                     .unwrap_or_else(|| blocks::typed_text(&self.term, self.input.0, self.input.1));
                 self.blocks.start_command(command);
             },
             Mark::CommandEnd(exit, source) => {
-                self.set_tag(None);
+                self.term.set_tag(None);
                 // Costs a clone of the command per finished command, and only when slow enough.
                 let id = self.blocks.finish_command(exit, source);
                 let note = id.and_then(|id| self.blocks.get(id)).zip(self.notify_after);
@@ -353,13 +294,8 @@ impl State {
         }
     }
 
-    fn set_tag(&mut self, tag: Option<(u64, u32)>) {
-        let link = tag.map(|(id, part)| blocks::tag(id, part));
-        self.term.grid_mut().cursor.template.set_hyperlink(link);
-    }
-
     fn sync_deadline(&self) -> Option<Instant> {
-        self.parser.sync_timeout().sync_timeout()
+        self.parser.sync_deadline()
     }
 
     /// What moves the shell's cursor to a cell that was clicked, if that is in the line being typed.
@@ -383,11 +319,6 @@ impl State {
             },
             _ => None,
         }
-    }
-
-    /// The title the program in this tab set, if any.
-    pub fn program_title(&self) -> Option<String> {
-        self.listener.title.lock().unwrap().clone()
     }
 
     pub fn alt_screen(&self) -> bool {
@@ -416,30 +347,29 @@ pub struct Session {
 impl Session {
     pub fn spawn(config: &Config, spawn: Spawn, notify: impl Fn(Notice) + Send + Sync + 'static) -> std::io::Result<Self> {
         let notify: Arc<NotifyFn> = Arc::new(notify);
-        let mut options = tty::Options {
-            shell: (!config.shell.program.is_empty())
-                .then(|| (config.shell.program.clone(), config.shell.args.clone()))
-                .or_else(login_shell)
-                .map(|(program, args)| tty::Shell::new(program, args)),
-            working_directory: spawn.dir.filter(|d| d.is_dir()).or_else(|| Some(config::home())),
-            drain_on_exit: true,
-            env: environment(config),
+        let dir = spawn.dir.filter(|d| d.is_dir()).unwrap_or_else(config::home);
+        let start = |(program, args): (String, Vec<String>)| {
+            let mut command = Command::new(program);
+            command.args(args).envs(environment(config));
+            Pty::open(command, &dir, spawn.size, spawn.cell)
         };
         let mut trouble = None;
-        let pty = match tty::new(&options, window_size(spawn.size, spawn.cell), 0) {
-            // Without a shell there is no window, and so no way to see why or to fix the config.
-            Err(e) if options.shell.is_some() => {
-                trouble = Some(format!("{e}.\r\nThis is your login shell instead. See shell.program in config.toml (Cmd+,).\r\n"));
-                options.shell = login_shell().map(|(program, args)| tty::Shell::new(program, args));
-                tty::new(&options, window_size(spawn.size, spawn.cell), 0)?
-            },
-            pty => pty?,
+        let pty = if config.shell.program.is_empty() {
+            start(login_shell())?
+        } else {
+            match start((config.shell.program.clone(), config.shell.args.clone())) {
+                // Without a shell there is no window, and so no way to see why or to fix the config.
+                Err(e) => {
+                    trouble = Some(format!("{e}.\r\nThis is your login shell instead. See shell.program in config.toml (Cmd+,).\r\n"));
+                    start(login_shell())?
+                },
+                pty => pty?,
+            }
         };
-        set_blocking(pty.file())?;
 
         let (writer, outgoing) = channel::<Out>();
         let listener = Listener::new(writer, notify.clone());
-        let mut sink = pty.file().try_clone()?;
+        let mut sink = pty.file.try_clone()?;
         let queued = listener.replies.clone();
         std::thread::Builder::new().name("pty-write".into()).spawn(move || {
             while let Ok(out) = outgoing.recv() {
@@ -463,7 +393,7 @@ impl Session {
         }
         let state = Arc::new(FairMutex::new(state));
         let changed = Arc::new(AtomicBool::new(false));
-        let source = pty.file().try_clone()?;
+        let source = pty.file.try_clone()?;
         let (shared, flag) = (state.clone(), changed.clone());
         let (stop, stopped) = UnixStream::pair()?;
         std::thread::Builder::new()
@@ -487,13 +417,7 @@ impl Session {
     /// far end cannot be seen from here.
     #[cfg(any(target_os = "macos", test))]
     pub fn hides_typing(&self) -> bool {
-        let Some(pty) = &self.pty else { return false };
-        // SAFETY: the descriptor is open, and a zeroed termios is a valid one to fill in.
-        unsafe {
-            let mut settings = std::mem::zeroed::<libc::termios>();
-            libc::tcgetattr(pty.file().as_raw_fd(), &mut settings) == 0
-                && settings.c_lflag & (libc::ICANON | libc::ECHO) == libc::ICANON
-        }
+        self.pty.as_ref().is_some_and(|pty| sys::hides_typing(&pty.file))
     }
 
     /// Call before drawing; output arriving later will notify again.
@@ -503,8 +427,8 @@ impl Session {
 
     pub fn resize(&mut self, size: Size, cell: (u16, u16)) {
         self.state.lock().resize(size);
-        if let Some(pty) = &mut self.pty {
-            pty.on_resize(window_size(size, cell));
+        if let Some(pty) = &self.pty {
+            pty.resize(size, cell);
         }
     }
 }
@@ -512,33 +436,27 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop = None;
-        let pty = self.pty.take();
+        let Some(mut pty) = self.pty.take() else { return };
         // Hang up on whatever is in the foreground too, not just the shell.
-        if let Some(pty) = &pty {
-            unsafe {
-                let group = libc::tcgetpgrp(pty.file().as_raw_fd());
-                if group > 1 {
-                    libc::kill(-group, libc::SIGHUP);
-                }
-            }
+        if let Some(group) = sys::foreground(&pty.file) {
+            sys::kill(-group, sys::SIGHUP);
         }
-        let Some(mut pty) = pty else { return };
         // Dropping the PTY hangs up the shell and waits for it; don't make the UI wait too.
         std::thread::spawn(move || {
             // A Mac does not let a program end while something it printed is unread, and nobody
             // reads any more: throw it away until the shell is gone.
-            unsafe { libc::kill(pty.child().id() as i32, libc::SIGHUP) };
+            pty.hang_up();
             let deadline = Instant::now() + Duration::from_secs(2);
-            while pty.next_child_event().is_none() {
+            while !pty.has_ended() {
                 if Instant::now() > deadline {
                     // It ignores the signal. With something else in its place the terminal closes.
                     // Not sooner: macOS once hung opening a terminal while others closed this way.
                     if let Ok(null) = File::open("/dev/null") {
-                        unsafe { libc::dup2(null.as_raw_fd(), pty.file().as_raw_fd()) };
+                        sys::replace(&pty.file, &null);
                     }
                     break;
                 }
-                unsafe { libc::tcflush(pty.file().as_raw_fd(), libc::TCIOFLUSH) };
+                sys::discard(&pty.file);
                 std::thread::sleep(Duration::from_millis(5));
             }
             drop(pty);
@@ -579,70 +497,32 @@ enum Wake {
     Stop,
 }
 
-/// Uses select() because poll() has a history of not working on terminals on macOS.
 fn wait(source: &File, stopped: &UnixStream, deadline: Option<Instant>) -> Wake {
-    let (source, stopped) = (source.as_raw_fd(), stopped.as_raw_fd());
-    let highest = source.max(stopped);
-    if highest as usize >= libc::FD_SETSIZE {
-        return Wake::Data;
-    }
     loop {
-        let mut timeout = deadline.map(|at| {
-            let left = at.saturating_duration_since(Instant::now());
-            libc::timeval { tv_sec: left.as_secs() as _, tv_usec: left.subsec_micros() as _ }
-        });
-        let timeout = timeout.as_mut().map_or(std::ptr::null_mut(), |t| t as *mut _);
-        // SAFETY: both descriptors are open and below FD_SETSIZE.
-        let (ready, stop) = unsafe {
-            let mut set = std::mem::zeroed::<libc::fd_set>();
-            libc::FD_ZERO(&mut set);
-            libc::FD_SET(source, &mut set);
-            libc::FD_SET(stopped, &mut set);
-            let ready = libc::select(highest + 1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), timeout);
-            (ready, ready > 0 && libc::FD_ISSET(stopped, &set))
-        };
-        match ready {
-            0 => return Wake::Timeout,
+        let left = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+        match sys::wait([source.as_raw_fd(), stopped.as_raw_fd()], left) {
+            Ok([_, true]) => return Wake::Stop,
+            Ok([false, false]) => return Wake::Timeout,
             // Interrupted by a signal; any other failure will show up in read().
-            n if n < 0 && std::io::Error::last_os_error().kind() == ErrorKind::Interrupted => {},
-            _ if stop => return Wake::Stop,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {},
             _ => return Wake::Data,
         }
     }
 }
 
-fn set_blocking(file: &File) -> std::io::Result<()> {
-    unsafe {
-        let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
-        if flags < 0 || libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
-    Ok(())
-}
-
-fn window_size(size: Size, cell: (u16, u16)) -> WindowSize {
-    WindowSize {
-        num_lines: size.rows as u16,
-        num_cols: size.columns as u16,
-        cell_width: cell.0,
-        cell_height: cell.1,
-    }
-}
-
-/// Your login shell as alacritty_terminal starts it, but with -q: no "Last login" on top.
-/// Without a name for either it is left to alacritty_terminal, which knows where else to look.
+/// Your login shell, the way Terminal.app starts it but without "Last login" on top.
 #[cfg(target_os = "macos")]
-fn login_shell() -> Option<(String, Vec<String>)> {
-    let (user, shell) = (std::env::var("USER").ok()?, std::env::var("SHELL").ok()?);
-    let name = shell.rsplit('/').next()?;
+fn login_shell() -> (String, Vec<String>) {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let Ok(user) = std::env::var("USER") else { return (shell, vec!["-l".into()]) };
+    let name = shell.rsplit('/').next().unwrap_or("zsh");
     let exec = format!("exec -a -{name} {shell}");
-    Some(("/usr/bin/login".into(), ["-qflp", &user, "/bin/zsh", "-fc", &exec].map(String::from).to_vec()))
+    ("/usr/bin/login".into(), ["-qflp", &user, "/bin/zsh", "-fc", &exec].map(String::from).to_vec())
 }
 
 #[cfg(not(target_os = "macos"))]
-fn login_shell() -> Option<(String, Vec<String>)> {
-    None
+fn login_shell() -> (String, Vec<String>) {
+    (std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into()), Vec::new())
 }
 
 fn environment(config: &Config) -> HashMap<String, String> {
@@ -666,7 +546,7 @@ fn environment(config: &Config) -> HashMap<String, String> {
                 env.insert("KUBBUR_SSH".into(), (config.shell.ssh as u8).to_string());
                 env.insert("KUBBUR_SUGGESTIONS".into(), (config.shell.suggestions as u8).to_string());
             },
-            Err(e) => log::error!("shell integration unavailable: {e}"),
+            Err(e) => crate::error!("shell integration unavailable: {e}"),
         }
     }
     env
@@ -680,8 +560,7 @@ const ZSH: &str = include_str!("../shell/kubbur.zsh");
 /// Some SSH servers (Dropbear) take at most 9000 bytes of command, so the files
 /// are sent without comments, blank lines and the parts only the local machine uses.
 fn remote_command() -> String {
-    use base64::Engine;
-    let encode = |text: &str| base64::engine::general_purpose::STANDARD.encode(minimal(text));
+    let encode = |text: &str| crate::base64::encode(minimal(text).as_bytes());
     let script: Vec<&str> = lines(include_str!("../shell/remote.sh")).collect();
     let files = [ZSHENV, ZSH, include_str!("../shell/kubbur.bash")].map(encode).join(" ");
     // Joined to one line; it must not contain single quotes.

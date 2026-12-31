@@ -1,6 +1,17 @@
+/// Says on stderr what went wrong. Nothing happens if that is closed.
+macro_rules! error {
+    ($($message:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "kubbur: {}", format_args!($($message)*));
+    }};
+}
+pub(crate) use error;
+
 mod ask;
+mod base64;
 mod blocks;
 mod config;
+mod flags;
 mod fonts;
 mod gpu;
 mod keys;
@@ -9,11 +20,14 @@ mod mac;
 mod notify;
 mod numbers;
 mod osc;
+mod pty;
 mod render;
 mod restore;
 mod search;
 mod session;
+mod sys;
 mod tab;
+mod term;
 mod tint;
 mod toml;
 mod update;
@@ -95,7 +109,7 @@ impl App {
         match self.try_open(event_loop, open) {
             Ok(id) => Some(id),
             Err(e) => {
-                log::error!("could not open a window: {e}");
+                crate::error!("could not open a window: {e}");
                 match self.tabs.values_mut().next() {
                     Some(tab) => tab.notice(format!("Could not open a window: {e}")),
                     None => event_loop.exit(),
@@ -312,7 +326,7 @@ impl App {
             },
             Action::Copy(text) => {
                 if let Some(Err(e)) = self.clipboard.as_mut().map(|c| c.set_text(text)) {
-                    log::warn!("clipboard: {e}");
+                    crate::error!("clipboard: {e}");
                 }
             },
             Action::Paste => {
@@ -573,24 +587,6 @@ fn open_in_editor(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-struct StderrLog;
-
-impl log::Log for StderrLog {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Error
-    }
-
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            // Our own modules already say kubbur.
-            let by = if record.target().starts_with("kubbur") { "" } else { "kubbur: " };
-            eprintln!("{by}{}: {}", record.target(), record.args());
-        }
-    }
-
-    fn flush(&self) {}
-}
-
 /// Such as "0.3.0 build 27 (overnight 02e7277)". Set by scripts/bundle.sh; other builds are "dev".
 pub const VERSION: &str = match option_env!("KUBBUR_VERSION") {
     Some(version) => version,
@@ -606,11 +602,6 @@ kubbur --print-config    print the default config
 kubbur --version";
 
 fn main() {
-    // Errors of our own and of wgpu, winit and the terminal core go to stderr.
-    if log::set_logger(&StderrLog).is_ok() {
-        log::set_max_level(log::LevelFilter::Error);
-    }
-
     let fail = |message: String| -> ! {
         eprintln!("kubbur: {message}");
         std::process::exit(1);

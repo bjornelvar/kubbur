@@ -28,7 +28,7 @@ pub fn look() {
 
 fn save(path: &Path, version: &str) {
     if let Err(e) = std::fs::write(path, version) {
-        log::warn!("could not save the newest version: {e}");
+        crate::error!("could not save the newest version: {e}");
     }
 }
 

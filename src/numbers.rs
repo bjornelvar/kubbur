@@ -4,11 +4,8 @@
 //! long goes on: what follows starts below the text, not below the number. To the terminal it is
 //! still one line, so it is copied and searched as one.
 
-use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::term::Term;
-use alacritty_terminal::vte::ansi::{Handler, Processor};
-use unicode_width::UnicodeWidthChar;
+use crate::term::parser::Processor;
+use crate::term::{Term, width};
 
 /// The digits, a space and a tab in private characters that no font uses, which tells them apart from
 /// the text. A tab is kept as one, since the text does not start where the terminal's tab stops do.
@@ -57,7 +54,7 @@ impl Numbers {
         self.digits + 1
     }
 
-    pub fn print<T: EventListener>(&mut self, term: &mut Term<T>, parser: &mut Processor, bytes: &[u8]) {
+    pub fn print(&mut self, term: &mut Term, parser: &mut Processor, bytes: &[u8]) {
         let mut all = std::mem::take(&mut self.held);
         all.extend_from_slice(bytes);
         let mut rest = &all[..];
@@ -93,7 +90,7 @@ impl Numbers {
                 },
                 0x80.. => match first_char(rest) {
                     Some((c, len)) => {
-                        if let Some(width @ 1..) = c.width() {
+                        if let Some(width @ 1..) = width(c) {
                             self.make_room(term, width);
                         }
                         // Not the bytes: the parser would wait for the rest of a broken character.
@@ -114,14 +111,14 @@ impl Numbers {
     }
 
     /// After the last of it. The next thing starts on a line of its own.
-    pub fn end<T: EventListener>(term: &mut Term<T>) {
+    pub fn end(term: &mut Term) {
         if term.grid().cursor.point.column.0 > 0 {
             term.carriage_return();
             term.linefeed();
         }
     }
 
-    fn number<T: EventListener>(&mut self, term: &mut Term<T>) {
+    fn number(&mut self, term: &mut Term) {
         if std::mem::take(&mut self.fresh) {
             let number = format!("{:>1$} ", self.line, self.digits);
             private(term, number.chars().filter_map(|c| char::from_u32(FIRST + c as u32)));
@@ -131,7 +128,7 @@ impl Numbers {
 
     /// Before a character: the number if it is the first of its line, and the empty space below the
     /// number if it is the first of a row.
-    fn make_room<T: EventListener>(&mut self, term: &mut Term<T>, width: usize) {
+    fn make_room(&mut self, term: &mut Term, width: usize) {
         self.number(term);
         let (columns, cursor) = (term.columns(), &term.grid().cursor);
         let left = if cursor.input_needs_wrap { 0 } else { columns - cursor.point.column.0 };
@@ -144,7 +141,7 @@ impl Numbers {
 }
 
 /// Prints characters of ours, without the colours and lines that the text around them has.
-fn private<T: EventListener>(term: &mut Term<T>, text: impl Iterator<Item = char>) {
+fn private(term: &mut Term, text: impl Iterator<Item = char>) {
     let style = std::mem::take(&mut term.grid_mut().cursor.template);
     text.for_each(|c| term.input(c));
     term.grid_mut().cursor.template = style;
@@ -174,17 +171,14 @@ fn first_char(bytes: &[u8]) -> Option<(char, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use alacritty_terminal::event::VoidListener;
-    use alacritty_terminal::index::{Column, Line, Point};
-    use alacritty_terminal::term::Config;
-
     use super::*;
     use crate::blocks::without_icons;
-    use crate::session::Size;
     use crate::session::fuzz::Rng;
+    use crate::term::grid::{Column, Line, Point};
+    use crate::term::{SEPARATORS, Size};
 
-    fn numbered(columns: usize, lines: u32, chunks: &[&[u8]]) -> Term<VoidListener> {
-        let mut term = Term::new(Config::default(), &Size { columns, rows: 30 }, VoidListener);
+    fn numbered(columns: usize, lines: u32, chunks: &[&[u8]]) -> Term {
+        let mut term = Term::new(Size { columns, rows: 30 }, 10_000, SEPARATORS.into());
         let (mut parser, mut numbers) = (Processor::new(), Numbers::new(lines));
         for chunk in chunks {
             numbers.print(&mut term, &mut parser, chunk);
@@ -194,14 +188,14 @@ mod tests {
     }
 
     /// Row by row, as drawn.
-    fn rows(term: &Term<VoidListener>) -> Vec<String> {
+    fn rows(term: &Term) -> Vec<String> {
         let row = |l| (0..term.columns()).map(|c| term.grid()[Line(l)][Column(c)].c).map(|c| shown(c).unwrap_or(c)).collect::<String>();
         (0..term.grid().cursor.point.line.0).map(|l| row(l).trim_end().to_string()).collect()
     }
 
-    fn copied(term: &Term<VoidListener>) -> String {
+    fn copied(term: &Term) -> String {
         let end = Point::new(term.bottommost_line(), term.last_column());
-        without_icons(&term.bounds_to_string(Point::new(Line(0), Column(0)), end)).trim_end().to_string()
+        without_icons(&term.text(Point::new(Line(0), Column(0)), end)).trim_end().to_string()
     }
 
     #[test]

@@ -3,12 +3,10 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use alacritty_terminal::index::{Column, Line, Point, Side};
-use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::cell::Cell;
-
 use super::*;
 use crate::blocks::{block_at, copy_text, neighbour, output_text, range};
+use crate::term::grid::{Cell, Scroll};
+use crate::term::select::{Selection, SelectionType, Side};
 
 const SIZE: Size = Size { columns: 60, rows: 12 };
 
@@ -71,14 +69,14 @@ fn bare_state() -> (State, std::sync::mpsc::Receiver<Out>) {
 }
 
 fn line_tag(state: &State, column: usize) -> Option<u64> {
-    crate::blocks::cell_tag(&state.term.grid()[Line(0)][alacritty_terminal::index::Column(column)])
+    crate::blocks::cell_tag(&state.term.grid()[Line(0)][Column(column)])
 }
 
 fn screen(state: &State) -> String {
     let term = &state.term;
-    let start = alacritty_terminal::index::Point::new(term.topmost_line(), alacritty_terminal::index::Column(0));
-    let end = alacritty_terminal::index::Point::new(term.bottommost_line(), term.last_column());
-    term.bounds_to_string(start, end)
+    let start = Point::new(term.topmost_line(), Column(0));
+    let end = Point::new(term.bottommost_line(), term.last_column());
+    term.text(start, end)
 }
 
 #[test]
@@ -205,8 +203,8 @@ fn a_pasted_command_waits_on_the_prompt() {
     shell.wait_prompt(0);
     shell.session.write("echo kept; ");
     // zsh turns it on just after the prompt.
-    shell.wait("paste mode", |s| s.term.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE));
-    let mode = *shell.session.state.lock().term.mode();
+    shell.wait("paste mode", |s| s.term.mode().contains(TermMode::BRACKETED_PASTE));
+    let mode = shell.session.state.lock().term.mode();
     shell.session.write(crate::keys::paste("echo one\necho two", mode));
     shell.wait("pasted text", |s| screen(s).contains("echo two"));
     // Typed text stays, the paste is not run, and the next line takes it all.
@@ -887,7 +885,7 @@ fn nor_is_one_that_comes_after_the_mark() {
         let (mut state, _sent) = bare_state();
         state.advance(format!("{before}\x1b]133;A;kubbur=local\x07{blank}~/dir\r\n> \x1b]133;B\x07").as_bytes());
         let cursor = state.term.grid().cursor.point;
-        (screen(&state).trim_end().to_string(), cursor.line.0, cursor.column.0, state.term.history_size(), line_tag(&state, 0))
+        (screen(&state).trim_end().to_string(), cursor.line.0, cursor.column.0, state.term.grid().history_size(), line_tag(&state, 0))
     };
     assert_eq!(draw("", "\r\n"), ("~/dir\n>".into(), 1, 2, 0, Some(0)));
     assert_eq!(draw("", ""), draw("", "\r\n"));
@@ -922,7 +920,7 @@ fn events_the_window_has_no_time_for_cannot_fill_memory() {
     }
     state.advance(b"\x1b]0;new\x07");
     assert_eq!(kept.lock().unwrap().len(), MAX_WAITING);
-    assert_eq!(state.program_title().as_deref(), Some("new"));
+    assert_eq!(state.term.title.as_deref(), Some("new"));
     // Once the window has caught up they get through again.
     kept.lock().unwrap().clear();
     state.advance(b"\x07");
@@ -941,14 +939,13 @@ fn answers_from_the_window_count_towards_the_same_cap() {
     assert!(queued > 0 && queued < 10_000, "{queued} replies queued");
 }
 
-// alacritty_terminal 0.26 leaves the second half of a wide character alone in column 0 after
-// "delete character" there, then steps back from it with an unchecked subtraction: a panic,
-// which aborts every tab.
+// "Delete character" there once left the second half alone. Stepping back from that to the first
+// is a panic, which aborts every tab.
 #[test]
 fn half_a_wide_character_in_column_0_cannot_crash_the_cursor() {
     let (mut state, _sent) = bare_state();
     state.advance("漢\x1b[1G\x1b[P".as_bytes());
-    assert_eq!(state.term.renderable_content().cursor.point.column.0, 0);
+    assert_eq!(state.term.cursor().0.column.0, 0);
 }
 
 #[test]
@@ -959,24 +956,22 @@ fn half_a_wide_character_in_column_0_cannot_crash_copying() {
     output.push_str(&"more\r\n".repeat(30));
     state.advance(output.as_bytes());
     assert!(state.term.grid().history_size() > 0);
-    // What copying and selecting do first.
-    state.tidy_all();
     let text = blocks::output_text(&state.term, 0).unwrap();
     assert!(text.contains("more"));
     let mut selection = Selection::new(SelectionType::Semantic, Point::new(state.term.topmost_line(), Column(0)), Side::Left);
     selection.update(Point::new(Line(0), Column(3)), Side::Right);
     state.term.selection = Some(selection);
-    assert!(state.term.selection_to_string().is_some());
+    assert!(state.term.selected_text().is_some());
 }
 
 // Deleting a line below the top of the screen scrolls only part of it, which adds nothing to
-// the history, yet alacritty_terminal moves the view of a user who scrolled back along with it.
-// The view then points past the history and drawing panics.
+// the history. The view of a user who has scrolled back must not move along with it, or it points
+// past the history and drawing panics.
 #[test]
 fn scrolling_part_of_the_screen_cannot_leave_the_view_past_the_history() {
     let (mut state, _sent) = bare_state();
     state.advance("line\r\n".repeat(30).as_bytes());
-    state.term.scroll_display(alacritty_terminal::grid::Scroll::Top);
+    state.term.scroll_display(Scroll::Top);
     let history = state.term.grid().history_size();
     assert_eq!(state.term.grid().display_offset(), history);
     state.advance(b"\x1b[2;1H\x1b[3M");
@@ -995,11 +990,11 @@ fn a_selection_in_cleared_history_is_dropped_with_it() {
     let mut selection = Selection::new(SelectionType::Simple, top, Side::Left);
     selection.update(Point::new(Line(2), Column(3)), Side::Right);
     state.term.selection = Some(selection);
-    assert!(state.term.selection_to_string().is_some());
+    assert!(state.term.selected_text().is_some());
     state.drop_history_on_clear();
     state.advance(b"x");
     assert_eq!(state.term.grid().history_size(), 0);
-    assert_eq!(state.term.selection_to_string(), None);
+    assert_eq!(state.term.selected_text(), None);
 }
 
 fn threads_now() -> usize {
@@ -1086,14 +1081,14 @@ fn closing_a_tab_ends_its_shell() {
         let spawn = Spawn { size: SIZE, cell: (8, 16), dir: None, run: Vec::new(), greeting: None };
         let session = Session::spawn(&config, spawn, |_| {}).unwrap();
         assert!(within(&|| screen(&session.state.lock()).contains("ready")));
-        let shell = session.pty.as_ref().unwrap().child().id() as i32;
+        let shell = session.pty.as_ref().unwrap().id();
         drop(session);
-        assert!(within(&|| unsafe { libc::kill(shell, 0) } != 0), "still there: {script}");
+        assert!(within(&|| !sys::kill(shell, 0)), "still there: {script}");
     }
 }
 
 // Copying text that ends on the oldest line of the scrollback, when a wide character did not
-// fit at the end of that line, makes alacritty_terminal look at the line before it.
+// fit at the end of that line, once looked at the line before it.
 #[test]
 fn copying_the_oldest_line_cannot_look_before_it() {
     let (writer, _sent) = std::sync::mpsc::channel();
@@ -1103,8 +1098,7 @@ fn copying_the_oldest_line_cannot_look_before_it() {
     let mut selection = Selection::new(SelectionType::Simple, Point::new(Line(0), Column(0)), Side::Left);
     selection.update(Point::new(Line(0), Column(3)), Side::Right);
     state.term.selection = Some(selection);
-    state.tidy_all();
-    assert_eq!(state.term.selection_to_string().unwrap().trim_end(), "abc");
+    assert_eq!(state.term.selected_text().unwrap().trim_end(), "abc");
 }
 
 /// Where some text was last drawn: its first cell, plus `offset` columns. zsh leaves part of the
@@ -1189,7 +1183,7 @@ fn a_click_works_across_wrapped_and_broken_lines() {
     shell.session.write("\x15");
     std::thread::sleep(Duration::from_millis(100));
 
-    let mode = *shell.session.state.lock().term.mode();
+    let mode = shell.session.state.lock().term.mode();
     shell.session.write(crate::keys::paste("echo first\necho second\necho third", mode));
     shell.wait("the paste", |s| screen(s).contains("echo third"));
     shell.click("first", 0);

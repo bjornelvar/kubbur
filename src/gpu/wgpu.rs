@@ -188,7 +188,7 @@ impl Gpu {
             // Nothing to see; the window asks for a redraw when it is visible again.
             Current::Occluded => return true,
             Current::Validation => {
-                log::error!("could not acquire a frame");
+                crate::error!("could not acquire a frame");
                 return true;
             },
         };

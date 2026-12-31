@@ -5,13 +5,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::event::{Event as TermEvent, WindowSize};
-use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point, Side};
-use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::TermMode;
-use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb as VteRgb};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -25,7 +18,10 @@ use crate::notify::{self, Note};
 use crate::numbers;
 use crate::render::{Face, Frame, Metrics, Renderer, Target};
 use crate::search::{Match, Search};
-use crate::session::{Listener, Session, Size, State};
+use crate::session::{Session, Size, State};
+use crate::term::grid::{BACKGROUND, CURSOR, Color, Column, Flags, Line, Point, Scroll};
+use crate::term::select::{Selection, SelectionType, Side};
+use crate::term::{CursorShape, Event as TermEvent, Term, TermMode};
 use crate::tint;
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -235,12 +231,7 @@ impl Tab {
         if focused && self.unseen.take().is_some() {
             self.update_title();
         }
-        let mode = {
-            let mut state = self.session.state.lock();
-            state.term.is_focused = focused;
-            *state.term.mode()
-        };
-        if mode.contains(TermMode::FOCUS_IN_OUT) {
+        if self.session.state.lock().term.mode().contains(TermMode::FOCUS_IN_OUT) {
             self.session.write(if focused { &b"\x1b[I"[..] } else { &b"\x1b[O"[..] });
         }
         self.redraw();
@@ -269,7 +260,7 @@ impl Tab {
     fn update_title(&mut self) {
         let (title, _tab) = {
             let state = self.session.state.lock();
-            title(&state, self.fixed_title.as_deref(), state.program_title().as_deref())
+            title(&state, self.fixed_title.as_deref(), state.term.title.as_deref())
         };
         let marked = |title: String| match self.unseen {
             Some(mark) => format!("{mark} {title}"),
@@ -311,20 +302,16 @@ impl Tab {
     pub fn term_event(&mut self, event: TermEvent, theme: &Theme) -> Option<Action> {
         match event {
             // Only from the tab being used: one in the background could swap what is about to be pasted.
-            TermEvent::ClipboardStore(_, text) if self.focused => return Some(Action::Copy(text)),
-            TermEvent::ColorRequest(index, reply) => {
-                let set = self.session.state.lock().term.colors()[index];
-                let [r, g, b] = set.map(from_vte).unwrap_or_else(|| indexed(&self.tinted(theme), index));
-                self.session.reply(reply(VteRgb { r, g, b }));
+            TermEvent::Copy(text) if self.focused => return Some(Action::Copy(text)),
+            TermEvent::Color { index, name, end } => {
+                let set = self.session.state.lock().term.colors[index];
+                let [r, g, b] = set.unwrap_or_else(|| indexed(&self.tinted(theme), index));
+                self.session.reply(format!("\x1b]{name};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}{end}"));
             },
-            TermEvent::TextAreaSizeRequest(reply) => {
-                let (cell_width, cell_height) = self.cell();
-                self.session.reply(reply(WindowSize {
-                    num_lines: self.size.rows as u16,
-                    num_cols: self.size.columns as u16,
-                    cell_width,
-                    cell_height,
-                }));
+            TermEvent::PixelSize => {
+                let (width, height) = self.cell();
+                let (width, height) = (self.size.columns * width as usize, self.size.rows * height as usize);
+                self.session.reply(format!("\x1b[4;{height};{width}t"));
             },
             TermEvent::Bell if !self.focused => {
                 self.window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
@@ -443,7 +430,7 @@ impl Tab {
 
         let (left, right) = self.alt_sides;
         let meta = keys::alt_is_meta(&config.option_as_alt, cfg!(target_os = "macos"), left, right);
-        let mode = *self.session.state.lock().term.mode();
+        let mode = self.session.state.lock().term.mode();
         let bytes = keys::encode(&event.logical_key, event.text.as_deref(), self.mods, meta, mode)?;
         self.input(bytes);
         None
@@ -522,7 +509,7 @@ impl Tab {
     fn clear(&mut self) {
         let clear_screen = {
             let mut state = self.session.state.lock();
-            state.clear_history();
+            state.term.clear_history();
             state.changes += 1;
             state.blocks.at_prompt() || state.blocks.last().is_none()
         };
@@ -537,9 +524,8 @@ impl Tab {
     }
 
     fn copy(&mut self, command: bool) -> Option<String> {
-        let mut state = self.session.state.lock();
-        state.tidy_all();
-        if let Some(text) = state.term.selection_to_string().filter(|t| !t.is_empty()) {
+        let state = self.session.state.lock();
+        if let Some(text) = state.term.selected_text().filter(|t| !t.is_empty()) {
             return Some(blocks::without_icons(&text));
         }
         let block = state.blocks.get(self.selected?)?;
@@ -563,7 +549,7 @@ impl Tab {
                 self.find_again();
             },
             _ => {
-                let mode = *self.session.state.lock().term.mode();
+                let mode = self.session.state.lock().term.mode();
                 self.input(keys::paste(text, mode));
             },
         }
@@ -606,8 +592,8 @@ impl Tab {
         match self.selected.and_then(|id| blocks::range(term, id)) {
             Some(range) => {
                 // Prefer showing the end too, but never at the cost of the command itself.
-                term.scroll_to_point(Point::new(range.end, Column(0)));
-                term.scroll_to_point(Point::new(range.start, Column(0)));
+                term.scroll_to(range.end);
+                term.scroll_to(range.start);
             },
             None => term.scroll_display(Scroll::Bottom),
         }
@@ -621,7 +607,7 @@ impl Tab {
         let input = {
             let state = self.session.state.lock();
             let command = state.blocks.get(id).and_then(|b| b.command.as_deref());
-            prompt_input(command, state.blocks.at_prompt(), state.alt_screen(), *state.term.mode())
+            prompt_input(command, state.blocks.at_prompt(), state.alt_screen(), state.term.mode())
         };
         match input {
             Ok(Some(bytes)) => self.input(bytes),
@@ -807,7 +793,7 @@ impl Tab {
 
     /// Send a mouse event to the program if it asked for them. Shift bypasses it.
     fn report(&mut self, code: u8, pressed: bool, needs: TermMode) -> bool {
-        let mode = *self.session.state.lock().term.mode();
+        let mode = self.session.state.lock().term.mode();
         if !mode.intersects(needs) || self.mods.shift_key() {
             return false;
         }
@@ -888,7 +874,7 @@ impl Tab {
                 self.selected = Some(id);
                 let mut state = self.session.state.lock();
                 if let Some(range) = blocks::range(&state.term, id) {
-                    state.term.scroll_to_point(Point::new(range.start, Column(0)));
+                    state.term.scroll_to(range.start);
                 }
                 drop(state);
                 return self.redraw();
@@ -913,7 +899,6 @@ impl Tab {
                 2 => SelectionType::Semantic,
                 _ => SelectionType::Lines,
             };
-            state.tidy_all();
             state.term.selection = Some(Selection::new(kind, point, side));
         } else if !std::mem::take(&mut self.mouse.selecting) {
             return;
@@ -946,7 +931,7 @@ impl Tab {
         if lines == 0 {
             return;
         }
-        let mode = *self.session.state.lock().term.mode();
+        let mode = self.session.state.lock().term.mode();
         if mode.intersects(TermMode::MOUSE_MODE) && !self.mods.shift_key() {
             for _ in 0..lines.abs() {
                 self.report(if lines > 0 { 64 } else { 65 }, true, TermMode::MOUSE_MODE);
@@ -972,12 +957,11 @@ impl Tab {
         let (point, _) = self.mouse_point(term.grid().display_offset());
         let cell = &term.grid()[point];
         let explicit = cell
-            .hyperlink()
-            .map(|h| h.uri().to_string())
-            .filter(|uri| uri.starts_with("https://") || uri.starts_with("http://"));
+            .link()
+            .filter(|link| link.starts_with("https://") || link.starts_with("http://"))
+            .map(String::from);
         explicit.or_else(|| {
-            let last = term.last_column();
-            let wraps = |l: Line| term.grid()[l][last].flags.contains(Flags::WRAPLINE);
+            let wraps = |l: Line| term.grid()[l].wraps();
             let (mut first, mut end) = (point.line, point.line);
             while first > term.topmost_line() && wraps(first - 1) {
                 first -= 1;
@@ -1114,25 +1098,17 @@ impl Tab {
             }
         }
 
-        let content = term.renderable_content();
-        let cursor = content.cursor;
-        let cursor_row = (cursor.point.line.0 + offset) as usize;
-        let cursor_shape = match cursor.shape {
-            _ if cursor_row >= rows => CursorShape::Hidden,
-            CursorShape::Hidden => CursorShape::Hidden,
-            _ if !self.focused || matches!(self.overlay, Some(Overlay::Ask { .. } | Overlay::Launch { .. } | Overlay::Search(_))) => {
-                CursorShape::HollowBlock
-            },
-            shape => shape,
-        };
-        let selection = content.selection;
+        let (cursor, cursor_shape) = term.cursor();
+        let cursor_row = (cursor.line.0 + offset) as usize;
+        let cursor_shape = cursor_shape.filter(|_| cursor_row < rows);
+        let hollow = !self.focused || matches!(self.overlay, Some(Overlay::Ask { .. } | Overlay::Launch { .. } | Overlay::Search(_)));
+        let selection = term.selection.as_ref().and_then(|s| s.range(term));
         let color = |c: Color| match c {
-            Color::Spec(rgb) => from_vte(rgb),
-            Color::Indexed(i) => term.colors()[i as usize].map(from_vte).unwrap_or_else(|| indexed(theme, i as usize)),
-            Color::Named(n) => term.colors()[n as usize].map(from_vte).unwrap_or_else(|| indexed(theme, n as usize)),
+            Color::Rgb(rgb) => rgb,
+            Color::Index(i) => term.colors[i as usize].unwrap_or_else(|| indexed(theme, i as usize)),
         };
         // The theme's, or what a program set with OSC 11.
-        let default_bg = color(Color::Named(NamedColor::Background));
+        let default_bg = color(Color::GROUND);
         frame.background = default_bg;
 
         // Backgrounds first, in runs, so glyphs may overhang their cell.
@@ -1173,23 +1149,23 @@ impl Tab {
             frame.rect(pad + from as f32 * cw, row_y(row), (to + 1 - from) as f32 * cw, ch, color, alpha);
         }
 
-        let cursor_x = pad + cursor.point.column.0 as f32 * cw;
-        let cursor_wide = cursor_row < rows && grid[cursor.point].flags.contains(Flags::WIDE_CHAR);
+        let cursor_x = pad + cursor.column.0 as f32 * cw;
+        let cursor_wide = cursor_row < rows && grid[cursor].flags.contains(Flags::WIDE_CHAR);
         let cursor_w = if cursor_wide { 2.0 * cw } else { cw };
-        let cursor_color = term.colors()[NamedColor::Cursor as usize].map(from_vte).unwrap_or(theme.cursor);
-        if cursor_shape != CursorShape::Hidden {
+        let cursor_color = term.colors[CURSOR].unwrap_or(theme.cursor);
+        if let Some(shape) = cursor_shape {
             let (x, y, line) = (cursor_x, row_y(cursor_row), m.stroke.max(2.0));
             let mut part = |x, y, w, h| frame.rect(x, y, w, h, cursor_color, 1.0);
-            match cursor_shape {
-                CursorShape::Block => part(x, y, cursor_w, ch),
-                CursorShape::Underline => part(x, y + ch - line, cursor_w, line),
-                CursorShape::Beam => part(x, y, line, ch),
-                _ => {
+            match shape {
+                _ if hollow => {
                     part(x, y, cursor_w, m.stroke);
                     part(x, y + ch - m.stroke, cursor_w, m.stroke);
                     part(x, y, m.stroke, ch);
                     part(x + cursor_w - m.stroke, y, m.stroke, ch);
                 },
+                CursorShape::Block => part(x, y, cursor_w, ch),
+                CursorShape::Underline => part(x, y + ch - line, cursor_w, line),
+                CursorShape::Beam => part(x, y, line, ch),
             }
         }
 
@@ -1201,12 +1177,12 @@ impl Tab {
                 if flags.intersects(Flags::HIDDEN | Flags::WIDE_CHAR_SPACER) {
                     continue;
                 }
-                let decorated = flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
+                let decorated = flags.intersects(Flags::UNDERLINE | Flags::STRIKEOUT);
                 if cell.c == ' ' && !decorated {
                     continue;
                 }
                 let mut fg = styles[row * columns + column];
-                if cursor_shape == CursorShape::Block && cursor.point == Point::new(line, Column(column)) {
+                if cursor_shape == Some(CursorShape::Block) && !hollow && cursor == Point::new(line, Column(column)) {
                     fg = theme.background;
                 }
                 let number = numbers::shown(cell.c);
@@ -1218,13 +1194,13 @@ impl Tab {
                 if cell.c != '\t' {
                     gpu.glyph(frame, &m, x, y, number.unwrap_or(cell.c), face, fg, 1.0);
                 }
-                for c in cell.zerowidth().into_iter().flatten().filter(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}' | '\u{200d}')) {
+                for c in cell.marks().iter().filter(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}' | '\u{200d}')) {
                     gpu.mark(frame, &m, x, y, *c, face, fg, 1.0);
                 }
                 if decorated {
                     let w = if flags.contains(Flags::WIDE_CHAR) { 2.0 * cw } else { cw };
-                    if flags.intersects(Flags::ALL_UNDERLINES) {
-                        gpu.underline(frame, &m, x, y, w, cell.underline_color().map_or(fg, color));
+                    if flags.intersects(Flags::UNDERLINE) {
+                        gpu.underline(frame, &m, x, y, w, cell.underline().map_or(fg, color));
                     }
                     if flags.contains(Flags::STRIKEOUT) {
                         gpu.strikeout(frame, &m, x, y, w, fg);
@@ -1267,7 +1243,7 @@ impl Tab {
 
         if !self.preedit.is_empty() && cursor_row < rows && self.overlay.is_none() {
             let y = row_y(cursor_row);
-            let room = columns - cursor.point.column.0;
+            let room = columns - cursor.column.0;
             let w = self.preedit.chars().count().min(room) as f32 * cw;
             frame.rect(cursor_x, y, w, ch, theme.background, 1.0);
             gpu.text(frame, &m, cursor_x, y, &self.preedit, room, theme.foreground);
@@ -1360,7 +1336,7 @@ impl Tab {
 }
 
 /// Scroll so the current match is on screen, clear of the pinned header and the search bar.
-fn reveal(term: &mut alacritty_terminal::term::Term<Listener>, search: &Search, bar: i32) {
+fn reveal(term: &mut Term, search: &Search, bar: i32) {
     let Some(hit) = search.current(term.grid().history_size()) else { return };
     let offset = term.grid().display_offset() as i32;
     let (top, bottom) = (1, term.screen_lines() as i32 - 1 - bar);
@@ -1549,10 +1525,6 @@ fn url_at(text: &[char], at: usize) -> Option<String> {
     (start..start + url.chars().count()).contains(&at).then(|| url.to_string())
 }
 
-fn from_vte(c: VteRgb) -> Rgb {
-    [c.r, c.g, c.b]
-}
-
 pub fn mix(a: Rgb, b: Rgb, amount: f32) -> Rgb {
     std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * amount).round() as u8)
 }
@@ -1566,13 +1538,9 @@ fn indexed(theme: &Theme, index: usize) -> Rgb {
             let i = index - 16;
             [level(i / 36), level(i / 6 % 6), level(i % 6)]
         },
-        232..256 => [(8 + 10 * (index - 232)) as u8; 3],
-        i if i == NamedColor::Background as usize => theme.background,
-        i if i == NamedColor::Cursor as usize => theme.cursor,
-        i if (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize).contains(&i) => {
-            mix(theme.ansi[i - NamedColor::DimBlack as usize], theme.background, 0.4)
-        },
-        i if i == NamedColor::DimForeground as usize => mix(theme.foreground, theme.background, 0.4),
+        232..=255 => [(8 + 10 * (index - 232)) as u8; 3],
+        BACKGROUND => theme.background,
+        CURSOR => theme.cursor,
         _ => theme.foreground,
     }
 }

@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use unicode_width::UnicodeWidthChar;
 use winit::window::Window;
 
 use crate::config::{Font, Rgb};
@@ -192,7 +191,7 @@ impl Renderer {
         let mut column = 0;
         for c in text.chars() {
             let c = if c.is_control() { ' ' } else { c };
-            let width = c.width().unwrap_or(0);
+            let width = crate::term::width(c).unwrap_or(0);
             if column + width > columns {
                 break;
             }
