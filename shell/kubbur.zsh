@@ -231,41 +231,38 @@ _kubbur_eza() {
 
 # Line numbers, and colours if bat is installed, for files you cat onto the screen. With an option, in
 # a pipe or in a function of yours it is the plain cat. So it is for what is binary or over 1 MB.
+# Kubbur puts the numbers in, between two marks of which the first says how many lines there are.
 _kubbur_cat() {
-  emulate -L zsh -o extended_glob
+  emulate -L zsh
   if [[ ! -t 1 || $# == 0 || -n "${(M)@:#-*}" ]] || (( $#funcstack > 2 )); then
     command cat "$@"
     return
   fi
-  zmodload zsh/system
-  local file start sign signs=$'\xf4\x80\x80\xa0' n code=0
-  # Digits of our own, U+100030 on, and a space, U+100020: Kubbur draws them paler and never copies them.
-  for n in {0..9}; do
-    printf -v sign '\xf4\x80\x80\x'$(( [##16] 0xb0 + n ))
-    signs+=",$sign"
-  done
+  local file code=0
   for file in "$@"; do
-    start=$'\0'
-    [[ -f "$file" && -r "$file" && -n "$file"(#qNLm-2) ]] && { start=""; sysread start <"$file" }
-    if [[ "$start" == *$'\0'* ]]; then
+    if ! _kubbur_is_text "$file"; then
       command cat "$file" || code=$?
       continue
     fi
-    # Eight columns, so that tabs stop where they would have.
+    print -rn -- $'\e]133;N;'"$(LC_ALL=C command awk 'END { print NR }' <"$file")"$'\a'
     if (( $+commands[bat] )); then
-      BAT_THEME="${BAT_THEME:-ansi}" command bat --color=always --style=plain --paging=never --wrap=never --tabs=0 -- "$file"
+      BAT_THEME="${BAT_THEME:-ansi}" command bat $_kubbur_bat -- "$file"
     else
       command cat "$file"
-    fi | LC_ALL=C command awk -v signs="$signs" '
-      BEGIN { split(signs, sign, ",") }
-      {
-        n = sprintf("%7d", NR); out = ""
-        for (i = 1; i <= 7; i++) { c = substr(n, i, 1); out = out sign[c == " " ? 1 : c + 2] }
-        print out " " $0
-      }'
-    (( pipestatus[1] )) && code=$pipestatus[1]
+    fi || code=$?
+    print -rn -- $'\e]133;N\a'
   done
   return code
+}
+typeset -ga _kubbur_bat=(--color=always --style=plain --paging=never --wrap=never --tabs=0)
+
+_kubbur_is_text() {
+  emulate -L zsh -o extended_glob
+  zmodload zsh/system
+  local start
+  [[ -f "$1" && -r "$1" && -n "$1"(#qNLm-2) ]] || return 1
+  sysread start <"$1"
+  [[ "$start" != *$'\0'* ]]
 }
 
 # --- ssh -------------------------------------------------------------------

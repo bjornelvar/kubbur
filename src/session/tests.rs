@@ -722,13 +722,13 @@ yes 0123456789 | head -c 2000000 > big
 show() { cat "a b.rs" }"#;
     let shell = Shell::start("cat", rc, "", &[]);
     shell.wait_prompt(0);
-    let numbers = |text: &str| text.chars().map(|c| crate::blocks::line_number(c).unwrap_or(c)).collect::<String>();
+    let numbers = |text: &str| text.chars().map(|c| crate::numbers::shown(c).unwrap_or(c)).collect::<String>();
     let run = |id: u64, line: &str| {
         shell.run(line, id + 1);
         numbers(&output_text(&shell.session.state.lock().term, id).unwrap())
     };
     let plain = "fn a() {\n\tb\n\n  c";
-    let numbered = "      1 fn a() {\n      2 \tb\n      3\n      4   c";
+    let numbered = "1 fn a() {\n2         b\n3 \n4   c";
     assert_eq!(run(0, "cat 'a b.rs'"), numbered);
     let copied = {
         let state = shell.session.state.lock();
@@ -737,7 +737,7 @@ show() { cat "a b.rs" }"#;
     assert_eq!(copied, format!("cat 'a b.rs'\n{plain}"));
     // Each file from 1, and what cat has to say of one that is not there.
     let two = run(1, "cat ./-dash empty nope 'a b.rs'");
-    assert!(two.starts_with("      1 no end\ncat: nope: ") && two.ends_with(numbered), "{two}");
+    assert!(two.starts_with("1 no end\ncat: nope: ") && two.ends_with(numbered), "{two}");
     assert_eq!(command(&shell, 1).1, Some(1));
     // All that is not a look at a text file.
     for (id, line) in (2..).zip(["cat < 'a b.rs'", "cat 'a b.rs' | cat", "print -r -- \"$(cat 'a b.rs')\"", "show", "command cat 'a b.rs'"]) {
@@ -747,11 +747,15 @@ show() { cat "a b.rs" }"#;
     assert!(run(8, "cat binary").starts_with('x'));
     // So long that its own prompt is gone, and all that was numbered before it.
     shell.run("cat big", 10);
-    assert!(!screen(&shell.session.state.lock()).contains(|c| crate::blocks::line_number(c).is_some()));
+    assert!(!screen(&shell.session.state.lock()).contains(|c| crate::numbers::shown(c).is_some()));
     shell.run("clear; path=(~/bin $path)", 11);
     let bat = "--color=always --style=plain --paging=never --wrap=never --tabs=0 --";
-    assert_eq!(run(11, "cat 'a b.rs'").replace('\n', ""), format!("      1 ansi {bat} a b.rs"));
-    assert_eq!(run(12, "BAT_THEME=mine cat empty").replace('\n', ""), format!("      1 mine {bat} empty"));
+    let bare = |id: u64, line: &str| {
+        shell.run(line, id + 1);
+        crate::blocks::without_icons(&output_text(&shell.session.state.lock().term, id).unwrap())
+    };
+    assert_eq!(bare(11, "cat 'a b.rs'"), format!("ansi {bat} a b.rs"));
+    assert_eq!(bare(12, "BAT_THEME=mine cat empty"), format!("mine {bat} empty"));
 }
 
 #[test]

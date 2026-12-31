@@ -7,6 +7,7 @@ mod keys;
 #[cfg(target_os = "macos")]
 mod mac;
 mod notify;
+mod numbers;
 mod osc;
 mod render;
 mod restore;

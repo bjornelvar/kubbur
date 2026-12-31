@@ -12,7 +12,7 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::Flags;
 
-use crate::blocks;
+use crate::{blocks, numbers};
 
 /// How soon after one scan the next may start, so a flood of output stays cheap.
 pub const RESCAN: Duration = Duration::from_millis(250);
@@ -50,7 +50,9 @@ pub fn find<T>(term: &Term<T>, query: &str, lines: RangeInclusive<Line>) -> Vec<
         let row = &grid[Line(l)];
         for c in 0..term.columns() {
             let cell = &row[Column(c)];
-            if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            // Nor line numbers, and what is below them.
+            let number = cell.c != numbers::TAB && numbers::shown(cell.c).is_some();
+            if !number && !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                 text.push(fold(cell.c, exact));
                 at.push(Point::new(Line(l), Column(c)));
             }

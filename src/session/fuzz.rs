@@ -48,7 +48,7 @@ const MARKS: &[&str] = &[
     "133;A", "133;A;kubbur=local", "133;A;kubbur=Linux/bash", "133;A;kubbur=a b;kubbur=local", "133;B",
     "133;C", "133;C;cmdline_url=ls%20-l", "133;C;cmdline_url=%", "133;C;cmdline_url=%zz%0a%1b%e6%97",
     "133;D", "133;D;0", "133;D;1;kubbur=local", "133;D;-5", "133;D;99999999999", "133;D;x;kubbur=Linux/zsh",
-    "133;", "133", "133;Z", "7;file:///tmp", "7;file:///a%20b/%ff", "7;file://host/x", "7;file://localhost/x",
+    "133;", "133", "133;Z", "133;N;7", "133;N;120", "133;N;99999999999", "133;N", "7;file:///tmp", "7;file:///a%20b/%ff", "7;file://host/x", "7;file://localhost/x",
     "7;", "7;file://", "7;file:///", "8;;http://a.b", "8;id=1;http://a.b/%", "8;;", "0;title", "52;c;aGk=",
     "52;c;?", "4;1;?", "10;?", "11;rgb:1/2/3", "104", "112", "1337;x", "9;4;1;50", "777;notify;a;b",
 ];

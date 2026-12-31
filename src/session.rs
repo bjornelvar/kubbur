@@ -23,6 +23,7 @@ use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor};
 use crate::blocks::{self, Blocks};
 use crate::config::{self, Config};
 use crate::notify::{self, Note};
+use crate::numbers::{self, Numbers};
 use crate::osc::{Mark, Scanner, Segment};
 
 /// Bytes parsed per lock, so a flood of output cannot starve drawing.
@@ -145,13 +146,17 @@ pub struct State {
     /// Launch-config commands, typed one per prompt.
     queued: VecDeque<String>,
     drop_history: bool,
+    /// While `cat` prints a file.
+    numbers: Option<Numbers>,
     /// Block being typed into, and how often its prompt has been drawn.
     input: (u64, u32),
 }
 
 impl State {
     fn new(size: Size, scrollback: usize, listener: Listener, queued: Vec<String>) -> Self {
-        let config = term::Config { scrolling_history: scrollback, ..Default::default() };
+        // A double click takes a word without the number or tab before it.
+        let semantic_escape_chars = format!("{}{}{}", term::SEMANTIC_ESCAPE_CHARS, numbers::SPACE, numbers::TAB);
+        let config = term::Config { scrolling_history: scrollback, semantic_escape_chars, ..Default::default() };
         Self {
             term: Term::new(config, &size, listener.clone()),
             blocks: Blocks::default(),
@@ -163,6 +168,7 @@ impl State {
             scanner: Scanner::default(),
             queued: queued.into(),
             drop_history: false,
+            numbers: None,
             input: (0, 0),
         }
     }
@@ -188,7 +194,10 @@ impl State {
         self.changes += 1;
         let mut scanner = std::mem::take(&mut self.scanner);
         scanner.feed(bytes, |segment| match segment {
-            Segment::Data(data) => self.parser.advance(&mut self.term, data),
+            Segment::Data(data) => match &mut self.numbers {
+                Some(numbers) => numbers.print(&mut self.term, &mut self.parser, data),
+                None => self.parser.advance(&mut self.term, data),
+            },
             Segment::Mark(mark) => self.mark(mark),
         });
         self.scanner = scanner;
@@ -291,7 +300,14 @@ impl State {
         if !matches!(mark, Mark::Cwd(_)) && self.sync_deadline().is_some() {
             self.expire_sync();
         }
+        // Also when cat was stopped before it could say that it was done.
+        if !matches!(mark, Mark::Cwd(_))
+            && self.numbers.take().is_some()
+        {
+            Numbers::end(&mut self.term);
+        }
         match mark {
+            Mark::Numbers(lines) => self.numbers = lines.map(Numbers::new),
             Mark::PromptStart(source) => {
                 self.close_gap();
                 self.input = (self.blocks.begin(source), 0);

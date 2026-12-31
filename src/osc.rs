@@ -21,6 +21,8 @@ pub enum Mark {
     CommandStart(Option<String>),
     /// 133;D;<status>: the command finished.
     CommandEnd(Option<i32>, Source),
+    /// 133;N;<lines>, our own: a file of so many lines comes next, to be numbered. 133;N: that was it.
+    Numbers(Option<u32>),
     /// OSC 7: the working directory of the shell on this machine.
     Cwd(PathBuf),
 }
@@ -136,6 +138,7 @@ fn parse_133(body: &[u8]) -> Option<Mark> {
             let status = args.split(|b| *b == b';').next().and_then(|s| std::str::from_utf8(s).ok()?.parse().ok());
             Some(Mark::CommandEnd(status, source(args)))
         },
+        b"N" => Some(Mark::Numbers(std::str::from_utf8(args).ok().and_then(|n| n.parse().ok()))),
         _ => None,
     }
 }

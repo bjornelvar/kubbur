@@ -14,6 +14,7 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 
+use crate::numbers;
 use crate::osc::Source;
 
 /// Starts with a control character, which the parser drops from an OSC 8 link, so
@@ -308,23 +309,18 @@ fn is_icon(c: char) -> bool {
     matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}')
 }
 
-/// What to draw for a character of the line numbers that `cat` gets in `shell/kubbur.zsh`. They are
-/// private characters no font uses, so that they are told apart from the text and count as icons here.
-pub fn line_number(c: char) -> Option<char> {
-    matches!(c, '\u{100020}' | '\u{100030}'..='\u{100039}').then(|| (c as u32 as u8) as char)
-}
-
 /// Text off the screen without the icons `eza` and prompts print, nor the space after each. They are
 /// private characters of Nerd Fonts, and mean nothing or show as boxes where they are pasted.
-/// Line numbers go the same way.
+/// Line numbers go the same way, see `numbers.rs`.
 pub fn without_icons(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        if is_icon(c) {
-            chars.next_if_eq(&' ');
-        } else {
-            out.push(c);
+        match c {
+            numbers::TAB => out.push('\t'),
+            _ if numbers::shown(c).is_some() => {},
+            _ if is_icon(c) => _ = chars.next_if_eq(&' '),
+            _ => out.push(c),
         }
     }
     out
@@ -368,13 +364,5 @@ mod tests {
     fn icons_are_not_copied() {
         assert_eq!(without_icons("\u{e5fb} .git   \u{f08de} src\n\u{f02a2} .gitignore"), ".git   src\n.gitignore");
         assert_eq!(without_icons("\u{e0a0}main  þú 日本 🎉 ─ é"), "main  þú 日本 🎉 ─ é");
-    }
-
-    #[test]
-    fn line_numbers_are_drawn_as_digits_and_not_copied() {
-        let text = "\u{100020}\u{100031}\u{100039}   indented\n\u{100020}\u{100032}\u{100030} \n";
-        assert_eq!(text.chars().map(|c| line_number(c).unwrap_or(c)).collect::<String>(), " 19   indented\n 20 \n");
-        assert_eq!(without_icons(text), "  indented\n\n");
-        assert!(['1', ' ', '\u{e5ff}', '\u{10002f}', '\u{10003a}'].into_iter().all(|c| line_number(c).is_none()));
     }
 }

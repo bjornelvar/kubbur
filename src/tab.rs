@@ -22,6 +22,7 @@ use crate::blocks::{self, Block};
 use crate::config::{self, Config, Rgb, Theme};
 use crate::keys;
 use crate::notify::{self, Note};
+use crate::numbers;
 use crate::render::{Face, Frame, Metrics, Renderer, Target};
 use crate::search::{Match, Search};
 use crate::session::{Listener, Session, Size, State};
@@ -984,11 +985,13 @@ impl Tab {
             while end < term.bottommost_line() && wraps(end) {
                 end += 1;
             }
-            let text: Vec<char> = (first.0..=end.0)
+            // Without what is below a line number where the address goes on in the next row.
+            let (at, text): (Vec<Point>, Vec<char>) = (first.0..=end.0)
                 .flat_map(|l| (0..self.size.columns).map(move |c| Point::new(Line(l), Column(c))))
-                .map(|p| term.grid()[p].c)
-                .collect();
-            url_at(&text, (point.line - first).0 as usize * self.size.columns + point.column.0)
+                .map(|p| (p, term.grid()[p].c))
+                .filter(|(_, c)| numbers::shown(*c).is_none() || *c == numbers::TAB)
+                .unzip();
+            url_at(&text, at.binary_search(&point).ok()?)
         })
     }
 
@@ -1206,7 +1209,7 @@ impl Tab {
                 if cursor_shape == CursorShape::Block && cursor.point == Point::new(line, Column(column)) {
                     fg = theme.background;
                 }
-                let number = blocks::line_number(cell.c);
+                let number = numbers::shown(cell.c);
                 if number.is_some() {
                     fg = mix(theme.foreground, default_bg, 0.6);
                 }
@@ -1523,7 +1526,7 @@ fn tail(text: &str, columns: usize) -> String {
 
 /// The http(s) URL covering position `at`, if any.
 fn url_at(text: &[char], at: usize) -> Option<String> {
-    let stop = |c: char| c.is_whitespace() || c.is_control() || "<>\"'`{}|\\^".contains(c);
+    let stop = |c: char| c.is_whitespace() || c == numbers::TAB || c.is_control() || "<>\"'`{}|\\^".contains(c);
     if stop(*text.get(at)?) {
         return None;
     }
