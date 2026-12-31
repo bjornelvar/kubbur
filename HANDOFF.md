@@ -41,8 +41,7 @@ Window, memory, idle and output speed did not change.
 
 ## Try on the Mac before merging
 
-1. `cargo test`. `characters_come_out_as_their_font_has_them` and `folders_are_drawn_and_no_other_icons` are
-   the first to run the CoreText code. The build must link, too: the Pi cannot do that.
+1. `cargo test`: it passes on GitHub's Mac, and links.
 2. `scripts/bundle.sh` and `scripts/look.sh` on the commit before "Kubbur asks CoreText for its glyphs itself", keep
    `dist/look-*.png` elsewhere, then the same on that commit. The text should be the same to the pixel.
 3. Fonts in the config: Menlo, one of your own, one that does not exist (gives Menlo). Bold and italic in each.
@@ -67,7 +66,8 @@ the full stop as Linux rounds it. How text looks (steps 2 to 5 above) still need
   lines it has, and `src/numbers.rs` puts them in as private characters that are drawn as pale digits and not copied.
 - `cat` and `less` have colours if `bat` is installed; `grep`, `diff` and `man` always.
 
-Tried on the Pi with the real programs, Linux's, not the Mac's. Raise the version when it is merged.
+All tests pass on GitHub's Mac too (c3bfbc4). A run of `mac-action` that failed without any step never got a Mac.
+The real programs were tried on the Pi, so Linux's, not the Mac's. Raise the version when it is merged.
 
 ## Next, if wanted
 
