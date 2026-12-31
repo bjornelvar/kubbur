@@ -386,8 +386,8 @@ impl App {
     }
 
     /// Writes the open windows and tabs if they differ from what the file has. Called when
-    /// something relevant changes, never for output. Not once Cmd+Q has begun: the file stays as
-    /// it was before.
+    /// something relevant changes, never for output. Cmd+Q does it a last time: the shells that
+    /// end after that do not count.
     fn save_session(&mut self) {
         if !self.saver.active() || self.quitting {
             return;
@@ -443,7 +443,13 @@ impl App {
                 }
             },
             Event::Window(id, event) => self.window_event(id, event),
-            Event::Quitting => self.quitting = true,
+            Event::Quitting => {
+                // Tabs moved between windows from the menu tell nobody.
+                if !self.tabs.is_empty() {
+                    self.save_session();
+                }
+                self.quitting = true;
+            },
         }
     }
 
