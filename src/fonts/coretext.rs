@@ -3,45 +3,104 @@
 use std::ffi::c_void;
 use std::ptr::{NonNull, null, null_mut};
 
-use objc2_core_foundation::{
-    CFArray, CFDictionary, CFNumber, CFPreferencesCopyAppValue, CFRetained, CFSet, CFString, CFType, CGPoint, CGRect,
-    CGSize, kCFPreferencesCurrentApplication, kCFTypeSetCallBacks,
-};
-use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo};
-
 use super::{Face, Image, Measures, mask};
+use crate::objc::{Point, Rect, Size, string};
 
-/// A CTFont or CTFontDescriptor.
-type Object = CFRetained<CFType>;
+type Raw = *const c_void;
+
+/// Something of CoreFoundation's, CoreText's or CoreGraphics', let go of when this is dropped.
+/// What those with Create or Copy in their name return is ours.
+struct Object(NonNull<c_void>);
+
+impl Object {
+    fn own(raw: Raw) -> Option<Self> {
+        NonNull::new(raw.cast_mut()).map(Self)
+    }
+
+    fn raw(&self) -> Raw {
+        self.0.as_ptr()
+    }
+}
+
+impl Drop for Object {
+    fn drop(&mut self) {
+        // SAFETY: ours, and not used after this.
+        unsafe { CFRelease(self.raw()) }
+    }
+}
 
 /// Traits of a font.
 const ITALIC: u32 = 1 << 0;
 const BOLD: u32 = 1 << 1;
 const COLOR: u32 = 1 << 13;
 
-// What those with Create or Copy in their name return is ours to release.
+const UTF_8: u32 = 0x0800_0100;
+/// kCFNumberSInt64Type
+const INT_64: isize = 4;
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    // Tables that say how to hold what is put in. Only their address counts.
+    static kCFTypeSetCallBacks: [usize; 6];
+    static kCFTypeArrayCallBacks: [usize; 5];
+    static kCFTypeDictionaryKeyCallBacks: [usize; 6];
+    static kCFTypeDictionaryValueCallBacks: [usize; 5];
+    static kCFPreferencesCurrentApplication: Raw;
+    fn CFRetain(object: Raw) -> Raw;
+    fn CFRelease(object: Raw);
+    fn CFGetTypeID(object: Raw) -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFStringGetCString(string: Raw, buffer: *mut u8, size: isize, encoding: u32) -> u8;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFNumberGetValue(number: Raw, kind: isize, value: *mut c_void) -> u8;
+    fn CFArrayCreate(allocator: Raw, values: *const Raw, count: isize, callbacks: *const [usize; 5]) -> Raw;
+    fn CFArrayGetCount(array: Raw) -> isize;
+    fn CFArrayGetValueAtIndex(array: Raw, index: isize) -> Raw;
+    fn CFSetCreate(allocator: Raw, values: *const Raw, count: isize, callbacks: *const [usize; 6]) -> Raw;
+    fn CFDictionaryCreate(
+        allocator: Raw, keys: *const Raw, values: *const Raw, count: isize, for_keys: *const [usize; 6], for_values: *const [usize; 5],
+    ) -> Raw;
+    fn CFPreferencesCopyAppValue(key: Raw, app: Raw) -> Raw;
+}
+
 #[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
-    static kCTFontFamilyNameAttribute: &'static CFString;
-    static kCTFontStyleNameAttribute: &'static CFString;
-    static kCTFontURLAttribute: &'static CFString;
-    static kCTFontEnabledAttribute: &'static CFString;
-    fn CTFontDescriptorCreateWithAttributes(attributes: &CFDictionary) -> Option<NonNull<CFType>>;
-    fn CTFontDescriptorCreateMatchingFontDescriptors(descriptor: &CFType, mandatory: Option<&CFSet>) -> Option<NonNull<CFArray<CFType>>>;
-    fn CTFontDescriptorCopyAttribute(descriptor: &CFType, attribute: &CFString) -> Option<NonNull<CFType>>;
-    fn CTFontCreateWithFontDescriptor(descriptor: &CFType, size: f64, matrix: *const c_void) -> Option<NonNull<CFType>>;
-    fn CTFontCreateWithName(name: &CFString, size: f64, matrix: *const c_void) -> Option<NonNull<CFType>>;
-    fn CTFontCopyDefaultCascadeListForLanguages(font: &CFType, languages: Option<&CFArray<CFString>>) -> Option<NonNull<CFArray<CFType>>>;
-    fn CTFontGetSymbolicTraits(font: &CFType) -> u32;
-    fn CTFontGetAscent(font: &CFType) -> f64;
-    fn CTFontGetDescent(font: &CFType) -> f64;
-    fn CTFontGetLeading(font: &CFType) -> f64;
-    fn CTFontGetUnderlinePosition(font: &CFType) -> f64;
-    fn CTFontGetUnderlineThickness(font: &CFType) -> f64;
-    fn CTFontGetGlyphsForCharacters(font: &CFType, characters: *const u16, glyphs: *mut u16, count: isize) -> bool;
-    fn CTFontGetAdvancesForGlyphs(font: &CFType, orientation: u32, glyphs: *const u16, advances: *mut CGSize, count: isize) -> f64;
-    fn CTFontGetBoundingRectsForGlyphs(font: &CFType, orientation: u32, glyphs: *const u16, rects: *mut CGRect, count: isize) -> CGRect;
-    fn CTFontDrawGlyphs(font: &CFType, glyphs: *const u16, positions: *const CGPoint, count: usize, context: &CGContext);
+    static kCTFontFamilyNameAttribute: Raw;
+    static kCTFontStyleNameAttribute: Raw;
+    static kCTFontURLAttribute: Raw;
+    static kCTFontEnabledAttribute: Raw;
+    fn CTFontDescriptorCreateWithAttributes(attributes: Raw) -> Raw;
+    fn CTFontDescriptorCreateMatchingFontDescriptors(descriptor: Raw, mandatory: Raw) -> Raw;
+    fn CTFontDescriptorCopyAttribute(descriptor: Raw, attribute: Raw) -> Raw;
+    fn CTFontCreateWithFontDescriptor(descriptor: Raw, size: f64, matrix: Raw) -> Raw;
+    fn CTFontCreateWithName(name: Raw, size: f64, matrix: Raw) -> Raw;
+    fn CTFontCopyDefaultCascadeListForLanguages(font: Raw, languages: Raw) -> Raw;
+    fn CTFontGetSymbolicTraits(font: Raw) -> u32;
+    fn CTFontGetAscent(font: Raw) -> f64;
+    fn CTFontGetDescent(font: Raw) -> f64;
+    fn CTFontGetLeading(font: Raw) -> f64;
+    fn CTFontGetUnderlinePosition(font: Raw) -> f64;
+    fn CTFontGetUnderlineThickness(font: Raw) -> f64;
+    fn CTFontGetGlyphsForCharacters(font: Raw, characters: *const u16, glyphs: *mut u16, count: isize) -> bool;
+    fn CTFontGetAdvancesForGlyphs(font: Raw, orientation: u32, glyphs: *const u16, advances: *mut Size, count: isize) -> f64;
+    fn CTFontGetBoundingRectsForGlyphs(font: Raw, orientation: u32, glyphs: *const u16, rects: *mut Rect, count: isize) -> Rect;
+    fn CTFontDrawGlyphs(font: Raw, glyphs: *const u16, positions: *const Point, count: usize, context: Raw);
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGColorSpaceCreateDeviceRGB() -> Raw;
+    fn CGBitmapContextCreate(data: *mut c_void, width: usize, height: usize, bits: usize, row: usize, space: Raw, layout: u32) -> Raw;
+    fn CGContextSetRGBFillColor(context: Raw, red: f64, green: f64, blue: f64, alpha: f64);
+    fn CGContextFillRect(context: Raw, rect: Rect);
+    fn CGContextSetAllowsFontSmoothing(context: Raw, on: bool);
+    fn CGContextSetShouldSmoothFonts(context: Raw, on: bool);
+    fn CGContextSetAllowsFontSubpixelQuantization(context: Raw, on: bool);
+    fn CGContextSetShouldSubpixelQuantizeFonts(context: Raw, on: bool);
+    fn CGContextSetAllowsFontSubpixelPositioning(context: Raw, on: bool);
+    fn CGContextSetShouldSubpixelPositionFonts(context: Raw, on: bool);
+    fn CGContextSetAllowsAntialiasing(context: Raw, on: bool);
+    fn CGContextSetShouldAntialias(context: Raw, on: bool);
 }
 
 /// Which of the loaded fonts.
@@ -74,15 +133,15 @@ impl Fonts {
         // By name first: with every weight of a family installed, CoreText may list Thin before
         // Regular, and that is not bold either.
         let name = ["Regular", "Bold", "Italic", "Bold Italic"][face.bold as usize + 2 * face.italic as usize];
-        let named = descriptors.iter().find(|d| {
-            attribute(d, unsafe { kCTFontStyleNameAttribute })
-                .and_then(|style| style.downcast::<CFString>().ok())
-                .is_some_and(|style| style.to_string() == name)
+        // SAFETY: a constant, and what it names is a string.
+        let named = descriptors.iter().find(|d| unsafe {
+            attribute(d, kCTFontStyleNameAttribute).and_then(|style| text(&style)).is_some_and(|style| style == name)
         });
         let font = match named {
-            Some(descriptor) => create(&descriptor, size),
-            None => descriptors.iter().filter_map(|d| create(&d, size)).find(|font| {
-                let traits = unsafe { CTFontGetSymbolicTraits(font) };
+            Some(descriptor) => create(descriptor, size),
+            None => descriptors.iter().filter_map(|d| create(d, size)).find(|font| {
+                // SAFETY: a font.
+                let traits = unsafe { CTFontGetSymbolicTraits(font.raw()) };
                 (traits & BOLD != 0, traits & ITALIC != 0) == (face.bold, face.italic)
             }),
         };
@@ -96,6 +155,7 @@ impl Fonts {
     pub fn measures(&mut self, FontId(id): FontId) -> Result<Measures, String> {
         let font = &self.loaded[id].fonts[0];
         let zero = glyph(font, '0').unwrap_or(0);
+        let font = font.raw();
         // SAFETY: a font, and one glyph with no place for its own advance.
         unsafe {
             let descent = CTFontGetDescent(font).round();
@@ -121,63 +181,94 @@ impl Fonts {
     }
 }
 
+/// What a string says, if it is one and no longer than a name.
+fn text(object: &Object) -> Option<String> {
+    let mut buffer = [0; 256];
+    // SAFETY: the buffer is as long as it says, and ends in a zero if there was room.
+    let fits = unsafe {
+        CFGetTypeID(object.raw()) == CFStringGetTypeID()
+            && CFStringGetCString(object.raw(), buffer.as_mut_ptr(), buffer.len() as isize, UTF_8) != 0
+    };
+    let end = buffer.iter().position(|b| *b == 0).filter(|_| fits)?;
+    String::from_utf8(buffer[..end].to_vec()).ok()
+}
+
+fn number(object: &Object) -> Option<i64> {
+    let mut value = 0i64;
+    // SAFETY: there is room for what is asked for.
+    let read = unsafe {
+        CFGetTypeID(object.raw()) == CFNumberGetTypeID() && CFNumberGetValue(object.raw(), INT_64, (&raw mut value).cast()) != 0
+    };
+    read.then_some(value)
+}
+
+fn list(array: &Object) -> Vec<Object> {
+    // SAFETY: an array, indices below its count, and each is kept.
+    unsafe { (0..CFArrayGetCount(array.raw())).filter_map(|i| Object::own(CFRetain(CFArrayGetValueAtIndex(array.raw(), i)))).collect() }
+}
+
 /// Every font of a family, or None if there is no such family.
-fn descriptors(family: &str) -> Option<CFRetained<CFArray<CFType>>> {
-    // SAFETY: the set holds one string, which it keeps itself.
-    unsafe {
+fn descriptors(family: &str) -> Option<Vec<Object>> {
+    let family = string(family);
+    // SAFETY: the dictionary and the set hold what they are given themselves.
+    let found = unsafe {
         let key = kCTFontFamilyNameAttribute;
-        let attributes = CFDictionary::<CFString, CFString>::from_slices(&[key], &[&*CFString::from_str(family)]);
-        let mandatory = CFSet::new(None, &mut (key as *const CFString).cast(), 1, &kCFTypeSetCallBacks)?;
-        let wanted = Object::from_raw(CTFontDescriptorCreateWithAttributes(attributes.as_ref())?);
-        let found = CTFontDescriptorCreateMatchingFontDescriptors(&wanted, Some(&mandatory))?;
-        Some(CFRetained::from_raw(found)).filter(|found| !found.is_empty())
-    }
+        let attributes =
+            CFDictionaryCreate(null(), &key, &family.id().cast_const(), 1, &raw const kCFTypeDictionaryKeyCallBacks, &raw const kCFTypeDictionaryValueCallBacks);
+        let attributes = Object::own(attributes)?;
+        let mandatory = Object::own(CFSetCreate(null(), &key, 1, &raw const kCFTypeSetCallBacks))?;
+        let wanted = Object::own(CTFontDescriptorCreateWithAttributes(attributes.raw()))?;
+        Object::own(CTFontDescriptorCreateMatchingFontDescriptors(wanted.raw(), mandatory.raw()))?
+    };
+    Some(list(&found)).filter(|found| !found.is_empty())
 }
 
-fn attribute(descriptor: &CFType, name: &CFString) -> Option<Object> {
+fn attribute(descriptor: &Object, name: Raw) -> Option<Object> {
     // SAFETY: a descriptor, and the copy is ours.
-    unsafe { CTFontDescriptorCopyAttribute(descriptor, name).map(|value| Object::from_raw(value)) }
+    Object::own(unsafe { CTFontDescriptorCopyAttribute(descriptor.raw(), name) })
 }
 
-fn create(descriptor: &CFType, size: f32) -> Option<Object> {
+fn create(descriptor: &Object, size: f32) -> Option<Object> {
     // SAFETY: a descriptor, no matrix, and the font is ours.
-    unsafe { CTFontCreateWithFontDescriptor(descriptor, size as f64, null()).map(|font| Object::from_raw(font)) }
+    Object::own(unsafe { CTFontCreateWithFontDescriptor(descriptor.raw(), size as f64, null()) })
 }
 
 /// The system's own list, less the fonts that are turned off and those without a file, which
 /// cannot be used. That takes many symbols with it, so Apple Symbols goes last.
-fn fallbacks(font: &CFType, size: f32) -> Vec<Object> {
-    let languages = CFArray::from_retained_objects(&[CFString::from_str("en")]);
-    // SAFETY: a font and a list of strings; both results are ours.
-    let (list, symbols) = unsafe {
+fn fallbacks(font: &Object, size: f32) -> Vec<Object> {
+    let (english, symbols) = (string("en"), string("Apple Symbols"));
+    // SAFETY: a font and a list of strings; the results are ours.
+    let (found, symbols) = unsafe {
+        let languages = Object::own(CFArrayCreate(null(), &english.id().cast_const(), 1, &raw const kCFTypeArrayCallBacks));
+        let languages = languages.as_ref().map_or(null(), Object::raw);
         (
-            CTFontCopyDefaultCascadeListForLanguages(font, Some(&languages)).map(|list| CFRetained::from_raw(list)),
-            CTFontCreateWithName(&CFString::from_str("Apple Symbols"), size as f64, null()).map(|font| Object::from_raw(font)),
+            Object::own(CTFontCopyDefaultCascadeListForLanguages(font.raw(), languages)),
+            Object::own(CTFontCreateWithName(symbols.id(), size as f64, null())),
         )
     };
     let usable = |descriptor: &Object| {
-        let on = attribute(descriptor, unsafe { kCTFontEnabledAttribute });
-        let off = |on: Object| on.downcast::<CFNumber>().is_ok_and(|on| on.as_i32() == Some(0));
-        on.is_some_and(|on| !off(on)) && attribute(descriptor, unsafe { kCTFontURLAttribute }).is_some()
+        // SAFETY: constants.
+        let (enabled, url) = unsafe { (kCTFontEnabledAttribute, kCTFontURLAttribute) };
+        attribute(descriptor, enabled).is_some_and(|on| number(&on) != Some(0)) && attribute(descriptor, url).is_some()
     };
-    let list = list.iter().flat_map(|list| list.iter()).filter(usable);
-    list.filter_map(|descriptor| create(&descriptor, size)).chain(symbols).collect()
+    let found = found.map(|found| list(&found)).unwrap_or_default();
+    found.iter().filter(|d| usable(d)).filter_map(|d| create(d, size)).chain(symbols).collect()
 }
 
-fn glyph(font: &CFType, character: char) -> Option<u16> {
+fn glyph(font: &Object, character: char) -> Option<u16> {
     let mut text = [0; 2];
     let text = character.encode_utf16(&mut text);
     // Room for as many as there are units, though a pair has one glyph.
     let mut glyphs = [0; 2];
     // SAFETY: both are as long as it says.
-    let found = unsafe { CTFontGetGlyphsForCharacters(font, text.as_ptr(), glyphs.as_mut_ptr(), text.len() as isize) };
+    let found = unsafe { CTFontGetGlyphsForCharacters(font.raw(), text.as_ptr(), glyphs.as_mut_ptr(), text.len() as isize) };
     (found && glyphs[0] != 0).then_some(glyphs[0])
 }
 
-fn draw(font: &CFType, glyph: u16, smooth: bool) -> Option<Image> {
+fn draw(font: &Object, glyph: u16, smooth: bool) -> Option<Image> {
     // SAFETY: a font, and one glyph with no place for its own rectangle.
     let (bounds, colored) = unsafe {
-        (CTFontGetBoundingRectsForGlyphs(font, 0, &glyph, null_mut(), 1), CTFontGetSymbolicTraits(font) & COLOR != 0)
+        (CTFontGetBoundingRectsForGlyphs(font.raw(), 0, &glyph, null_mut(), 1), CTFontGetSymbolicTraits(font.raw()) & COLOR != 0)
     };
     let left = bounds.origin.x.floor();
     let below = (-bounds.origin.y).ceil();
@@ -189,28 +280,28 @@ fn draw(font: &CFType, glyph: u16, smooth: bool) -> Option<Image> {
     }
 
     let mut pixels = vec![0u8; width * height * 4];
-    let space = CGColorSpace::new_device_rgb()?;
-    // Blue, green, red, alpha in memory.
-    let layout = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
-    // SAFETY: the pixels are as many as it says, and outlive the context.
-    let context = unsafe { CGBitmapContextCreate(pixels.as_mut_ptr().cast(), width, height, 8, width * 4, Some(&space), layout)? };
-    let c = Some(&*context);
-    if !colored {
-        CGContext::set_rgb_fill_color(c, 0.0, 0.0, 0.0, 1.0);
-        CGContext::fill_rect(c, CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(width as f64, height as f64)));
+    // Blue, green, red, alpha in memory: kCGImageAlphaPremultipliedFirst | kCGImageByteOrder32Little.
+    let layout = 2 | 2 << 12;
+    // SAFETY: the pixels are as many as it says, and outlive the context. One glyph and its place.
+    unsafe {
+        let space = Object::own(CGColorSpaceCreateDeviceRGB())?;
+        let context = Object::own(CGBitmapContextCreate(pixels.as_mut_ptr().cast(), width, height, 8, width * 4, space.raw(), layout))?;
+        let c = context.raw();
+        if !colored {
+            CGContextSetRGBFillColor(c, 0.0, 0.0, 0.0, 1.0);
+            CGContextFillRect(c, Rect { origin: Point::default(), size: Size { width: width as f64, height: height as f64 } });
+        }
+        CGContextSetAllowsFontSmoothing(c, true);
+        CGContextSetShouldSmoothFonts(c, smooth);
+        CGContextSetAllowsFontSubpixelQuantization(c, true);
+        CGContextSetShouldSubpixelQuantizeFonts(c, true);
+        CGContextSetAllowsFontSubpixelPositioning(c, true);
+        CGContextSetShouldSubpixelPositionFonts(c, true);
+        CGContextSetAllowsAntialiasing(c, true);
+        CGContextSetShouldAntialias(c, true);
+        CGContextSetRGBFillColor(c, 1.0, 1.0, 1.0, 1.0);
+        CTFontDrawGlyphs(font.raw(), &glyph, &Point { x: -left, y: below }, 1, c);
     }
-    CGContext::set_allows_font_smoothing(c, true);
-    CGContext::set_should_smooth_fonts(c, smooth);
-    CGContext::set_allows_font_subpixel_quantization(c, true);
-    CGContext::set_should_subpixel_quantize_fonts(c, true);
-    CGContext::set_allows_font_subpixel_positioning(c, true);
-    CGContext::set_should_subpixel_position_fonts(c, true);
-    CGContext::set_allows_antialiasing(c, true);
-    CGContext::set_should_antialias(c, true);
-    CGContext::set_rgb_fill_color(c, 1.0, 1.0, 1.0, 1.0);
-    // SAFETY: one glyph and its place.
-    unsafe { CTFontDrawGlyphs(font, &glyph, &CGPoint::new(-left, below), 1, &context) };
-    drop(context);
 
     for pixel in pixels.as_chunks_mut::<4>().0 {
         let [b, g, r, a] = *pixel;
@@ -222,10 +313,12 @@ fn draw(font: &CFType, glyph: u16, smooth: bool) -> Option<Image> {
 /// `defaults write -g AppleFontSmoothing 0` turns off the thicker strokes, as a number or as
 /// text. Other levels cannot be told apart here, and anything else is no setting.
 fn smoothing() -> bool {
-    let name = CFString::from_str("AppleFontSmoothing");
-    let Some(value) = CFPreferencesCopyAppValue(&name, unsafe { kCFPreferencesCurrentApplication }) else { return true };
-    match value.downcast_ref::<CFString>() {
-        Some(text) => text.to_string().trim().parse::<i64>().is_ok_and(|level| level != 0),
-        None => value.downcast_ref::<CFNumber>().is_none_or(|level| level.as_i64() != Some(0)),
+    let name = string("AppleFontSmoothing");
+    // SAFETY: a string, and the copy is ours.
+    let value = Object::own(unsafe { CFPreferencesCopyAppValue(name.id(), kCFPreferencesCurrentApplication) });
+    let Some(value) = value else { return true };
+    match text(&value) {
+        Some(text) => text.trim().parse::<i64>().is_ok_and(|level| level != 0),
+        None => number(&value) != Some(0),
     }
 }

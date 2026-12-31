@@ -19,6 +19,8 @@ mod keys;
 mod mac;
 mod notify;
 mod numbers;
+#[cfg(target_os = "macos")]
+mod objc;
 mod osc;
 mod pty;
 mod render;
