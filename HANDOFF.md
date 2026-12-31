@@ -7,67 +7,34 @@ Where the work stands, for whoever picks it up next, on the Mac or on the Raspbe
   what you left, and what you are unsure about. Replace what is old, so that it stays about a page.
 - Work on the branch named here. Only the Mac, with the user there, merges into `main` and publishes.
 
-## Now (2026-12-30)
+## Now (2026-12-31)
 
-`main` is 0.8.0, published. The Pi's task, fewer crates and faster builds, is done on `fewer-crates` and
-waits for the Mac. Tests (three times), lint for both systems and the bench pass there for every change.
+`main` is 0.9.0, not published yet; the newest release is 0.8.0. `fewer-crates`, `mac-action` and `cat-numbers` are
+merged into it and can be deleted. Nobody has anything under way.
 
 | Who | Branch | What |
 | --- | --- | --- |
-| Mac | `fewer-crates` | try it as below, then merge |
-| Mac | `mac-action`, then `cat-numbers` | each starts from the one before; as below |
+| Mac | `main` | publish 0.9.0, as below |
 | Pi | | nothing under way |
 
-## What is on `fewer-crates`
+## What is new in 0.9.0
 
-Four small fixes so that the checks run on Linux again (the bench waited for a window title that had
-changed, for ever), then three changes. On the Pi, for the Mac build without its linking, best of three:
+- **Line numbers for `cat`**, and colours for `cat`, `less`, `grep`, `diff` and `man`: `src/numbers.rs`, `shell/kubbur.zsh`.
+  An alias of your own turns Kubbur's off. That is why `cat` had no numbers on the Mac at first: `~/.aliases` made it `bat`.
+- **59 crates, not 76.** `src/toml.rs` reads the config, `stubs/regex-automata` stands in for a crate that nothing uses (a new
+  `alacritty_terminal` may need more names; its `lib.rs` says what to do), and `src/fonts/coretext.rs` draws the glyphs.
+  On the Mac a release build takes 14 s from nothing, not 19, and 8 s after touching `main.rs`, not 9.
+- **GitHub tests every push on a Mac**: `.github/workflows/mac.yml`. A run that fails without any step never got a Mac.
 
-| After | Crates | Release, from nothing | CPU time | After touching `main.rs` | Debug, from nothing |
-| --- | --- | --- | --- | --- | --- |
-| 0.8.0 | 76 | 67 s | 113 s | 23 s | 43 s |
-| own TOML reader, no `serde` | 67 | 57 s | 97 s | 20 s | 34 s |
-| stand-in for `regex-automata` | 65 | 47 s | 77 s | 19 s | 29 s |
-| CoreText without `crossfont` | 59 | 46 s | 75 s | 19 s | 28 s |
+Tried on the Mac: `look.sh` gives the same pictures to the pixel with crossfont and with CoreText, in every theme, on a
+screen of normal resolution. Menlo, a font that does not exist, zoom, `cat`, the colours, a mistake in the config and
+tabs after a restart are fine too. Not confirmed: that text is sharp on a Retina screen. If CoreText gives trouble,
+revert 899870c alone; the rest does not need it.
 
-Window, memory, idle and output speed did not change.
+## Publishing 0.9.0
 
-- **`src/toml.rs`** agreed with the `toml` crate on its whole test suite but for dates, and on a million made-up files.
-  It no longer takes a table written as a list, `font = ["Menlo", 13]`, which worked by accident.
-- **`stubs/regex-automata`** has the names that `alacritty_terminal` needs to compile, and nothing that runs.
-  A new `alacritty_terminal` may need more names; its `lib.rs` says what to do.
-- **`src/fonts/coretext.rs`** has only run in the tests, on a Mac of GitHub's. It is about 230 lines, much of it unsafe,
-  and gains 6 crates but hardly any time. If it gives trouble, revert that one commit; the others do not need it.
-
-## Try on the Mac before merging
-
-1. `cargo test`: it passes on GitHub's Mac, and links.
-2. `scripts/bundle.sh` and `scripts/look.sh` on the commit before "Kubbur asks CoreText for its glyphs itself", keep
-   `dist/look-*.png` elsewhere, then the same on that commit. The text should be the same to the pixel.
-3. Fonts in the config: Menlo, one of your own, one that does not exist (gives Menlo). Bold and italic in each.
-   Characters from other fonts: `echo '日本 🦀 ⌘ ✔ ☃ ➜'`.
-4. Your own config, launch files and the tabs saved by 0.8.0 still open. A mistake in the config says its line.
-5. Zoom, and a display with another scale: text stays sharp.
-6. Time `cargo build --release` from nothing and after touching `main.rs`: 17 and 8 s before.
-
-## What is on `mac-action`
-
-`.github/workflows/mac.yml` runs clippy, the tests and a release build on a Mac of GitHub's at every push. A tag such as
-`v0.9.0` also builds `Kubbur.tar.gz` for both kinds of Mac into a **draft** release, to try and then publish by hand.
-The tag has to be the version in `Cargo.toml`. That part has never run. No dmg: the app is not signed by Apple, so
-macOS would block one that came through a browser. The Pi reads failures from the public API, without logging in.
-
-Its first run was also the first of `src/fonts/coretext.rs`: that links, and its tests pass but for one that expected
-the full stop as Linux rounds it. How text looks (steps 2 to 5 above) still needs your Mac.
-
-## What is on `cat-numbers`
-
-- `cat FILE` typed at the prompt has line numbers. The shell (`_kubbur_cat`) marks where the file begins and how many
-  lines it has, and `src/numbers.rs` puts them in as private characters that are drawn as pale digits and not copied.
-- `cat` and `less` have colours if `bat` is installed; `grep`, `diff` and `man` always.
-
-All tests pass on GitHub's Mac too (c3bfbc4). A run of `mac-action` that failed without any step never got a Mac.
-The real programs were tried on the Pi, so Linux's, not the Mac's. Raise the version when it is merged.
+By hand as in `CLAUDE.md`, or push the tag `v0.9.0`: GitHub then builds `Kubbur.tar.gz` for both kinds of Mac into a **draft**
+release, to try and then publish by hand. The tag has to be the version in `Cargo.toml`. That part has never run.
 
 ## Next, if wanted
 

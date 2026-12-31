@@ -90,12 +90,8 @@ window gets wider or narrower, now somewhere in the line. Copying leaves it out.
 - Option+forward-delete (fn+Option+Backspace) deletes the word after the cursor in zsh.
 - Cmd+Shift+W with three tabs closes all; with a command running in any of them it asks once ("Close again"), then ends them. Cmd+Shift+T brings the tabs back one by one.
 
-- `cat` of a source file, with and without `bat`: Cmd+C on the block and on a selection has no numbers, and tabs
-  are tabs; double click on the first word of a line takes only that; Cmd+click on a link that goes on in the next row.
-- `less` of a short file (it stays on the screen; the `less` of macOS 12 may be too old for that) and a long one,
-  `man ls`, `grep`, `diff`: coloured, and your own aliases for them still work.
-- Glyphs come from `src/fonts/coretext.rs`, no longer from crossfont: `HANDOFF.md` has the steps.
-- The config file, launch files and saved tabs are read by `src/toml.rs`: your own still work, and a mistake in one says its line.
+- `cat` of a source file: Cmd+C on a selection has no numbers; Cmd+click on a link that goes on in the next row.
+- `less` of a long file has colours.
 
 ## Try on the Mac: Metal
 
