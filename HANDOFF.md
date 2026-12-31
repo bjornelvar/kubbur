@@ -33,6 +33,7 @@ Where the work stands, for whoever picks it up next, on the Mac or on the Raspbe
   written with its type. Structs over 16 bytes come back another way on Intel; `objc::send` sees to it.
 - Checked against the old crates before they went: the width of every character, the terminal with random input
   side by side, 16,400 pictures of characters on Linux. Then 4000 more seeds of `src/session/fuzz.rs`.
+  Side by side with random input, one seed (50961) once differed in a way that was not explained and did not come back.
 - On the Pi: `cat` of 14 MB takes 1.4 s, not 2.4; memory at the start 10 MB, not 106 (most of that was
   the Vulkan driver, which the Mac never had); the binary 0.9 MB, not 5.1.
 - New: text from the emoji window is typed. `winit` lost it.
