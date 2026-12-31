@@ -37,8 +37,11 @@ Where the work stands, for whoever picks it up next, on the Mac or on the Raspbe
   the Vulkan driver, which the Mac never had); the binary 0.9 MB, not 5.1.
 - New: text from the emoji window is typed. `winit` lost it.
 
-The windows are being driven on GitHub's Mac (branch `mac-try`: typing, dead keys, clipboard, mouse, tabs, quitting,
-restoring). Its result is not in yet.
+**On GitHub's Mac** `scripts/try.sh` now drives the app at every push, with real keys and a real mouse: typing, dead
+keys, copy and paste, selecting, resizing, tabs, dragging one out, merging, full screen, Cmd+Q and what comes back.
+All of it works. If that step ever fails without a change to blame, run it again first: it is young.
+
+Fixed on the way, wrong in 0.9.0 too: windows merged from the Window menu just before Cmd+Q came back as separate ones.
 
 **Not tried: a person at a Mac.** The list is "Try on the Mac: no crates" in `docs/NOTES.md`. Typing with an Icelandic
 layout, dragging tabs, the trackpad and a Retina screen matter most.

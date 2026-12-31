@@ -31,6 +31,14 @@ jobs:
             echo "::error title=Tests failed::$(sed 's/%/%25/g' <<<"${failed:-$(tail -40 test.log)}" | awk '{ printf "%s%%0A", $0 }')"
             exit 1
           }
+      # In a real window, with real keys and a real mouse.
+      - name: scripts/try.sh
+        run: |
+          set -o pipefail
+          cargo build --locked && scripts/try.sh 2>&1 | tee try.log || {
+            echo "::error title=The app did not do as told::$(grep '^FAIL' try.log | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+            exit 1
+          }
       # That it links and starts with the profile that is published.
       - run: cargo build --release --locked && target/release/kubbur --print-config >/dev/null
   release:

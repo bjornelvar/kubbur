@@ -18,7 +18,7 @@ says what was tried and dropped, and why.
 - `./scripts/bundle.sh --install` builds and replaces /Applications/Kubbur.app. The running one
   stays the old one until it is quit. If you are running inside Kubbur, do not quit or kill
   it: ask the user to.
-- GitHub runs the tests on a Mac at every push, and drafts a release for a tag (`.github/workflows/mac.yml`).
+- GitHub runs the tests on a Mac at every push, drives the app there (`scripts/try.sh`), and drafts a release for a tag (`.github/workflows/mac.yml`).
 - To publish: raise the version, commit and push `main`, `./scripts/bundle.sh --release`, then
   `gh release create vX.Y.Z dist/Kubbur.tar.gz`. `scripts/install.sh` fetches the newest release.
 - `echo $TERM_PROGRAM_VERSION` in a tab says which build it is. The build number is the number of
