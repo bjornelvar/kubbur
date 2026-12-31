@@ -356,6 +356,13 @@ impl Drop for Window {
             let _: () = msg![&self.window, c"setDelegate:", None::<&Obj>];
             let _: () = msg![&self.window, c"close"];
         });
+        // This may be on behalf of the window itself, which has its close button to finish with:
+        // it stays until AppKit is done with the event.
+        // SAFETY: as documented.
+        unsafe {
+            let window: Id = msg![&self.window, c"retain"];
+            let _: Id = msg![window, c"autorelease"];
+        }
     }
 }
 
