@@ -86,10 +86,11 @@ pub mod tests {
         assert!((0.55..0.65).contains(&advance) && (1.25..1.45).contains(&line), "{advance} {line}");
         assert!(measures.descent < -4.0 && measures.underline < 0.0 && measures.strikeout > 4.0 && measures.stroke > 0.5);
 
-        // A full stop sits on the baseline, an apostrophe high above it, and a bar goes below.
+        // A full stop sits on the baseline, or a quarter of a pixel below it where that is not rounded
+        // away (on a Mac), an apostrophe is high above it, and a bar goes below.
         let mut image = |c| fonts.image(text, c).unwrap();
         let (stop, quote, bar) = (image('.'), image('\''), image('|'));
-        assert!((2..8).contains(&stop.width) && (2..8).contains(&stop.height) && stop.top == stop.height as i32);
+        assert!((2..8).contains(&stop.width) && (2..8).contains(&stop.height) && (0..2).contains(&(stop.height as i32 - stop.top)));
         assert!(quote.top > 15 && quote.top - quote.height as i32 > 5 && (bar.height as i32) > bar.top);
         for image in [&stop, &quote, &bar] {
             assert!(!image.missing && !image.colored && image.left > 3);
