@@ -78,6 +78,11 @@ If you list files with [eza](https://eza.rocks), folders have an icon with `--ic
 are left out. In a git repository, what git ignores is paler. A theme or an `eza` function of your own
 turns that off.
 
+`cat FILE` shows line numbers, and colours too if you have [bat](https://github.com/sharkdp/bat)
+(`brew install bat`; `BAT_THEME` picks others than the terminal's own). The numbers are never copied. With
+an option, in a pipe or a script, for binary files and those over 1 MB, it is the plain `cat`, as is
+`command cat FILE`. An alias or function of your own named `cat` turns this off: `alias cat='command cat'`.
+
 While `ssh` runs, the window has a background of its own for that machine, always the same one. The
 name picks from 12 colours, and hosts in `~/.ssh/config` do not share one until there are more than
 that. Choose your own under `[tints]`, for a host or for a folder and all inside it:

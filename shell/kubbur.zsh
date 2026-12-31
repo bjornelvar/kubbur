@@ -227,6 +227,47 @@ _kubbur_eza() {
   fi
 }
 
+# --- cat -------------------------------------------------------------------
+
+# Line numbers, and colours if bat is installed, for files you cat onto the screen. With an option, in
+# a pipe or in a function of yours it is the plain cat. So it is for what is binary or over 1 MB.
+_kubbur_cat() {
+  emulate -L zsh -o extended_glob
+  if [[ ! -t 1 || $# == 0 || -n "${(M)@:#-*}" ]] || (( $#funcstack > 2 )); then
+    command cat "$@"
+    return
+  fi
+  zmodload zsh/system
+  local file start sign signs=$'\xf4\x80\x80\xa0' n code=0
+  # Digits of our own, U+100030 on, and a space, U+100020: Kubbur draws them paler and never copies them.
+  for n in {0..9}; do
+    printf -v sign '\xf4\x80\x80\x'$(( [##16] 0xb0 + n ))
+    signs+=",$sign"
+  done
+  for file in "$@"; do
+    start=$'\0'
+    [[ -f "$file" && -r "$file" && -n "$file"(#qNLm-2) ]] && { start=""; sysread start <"$file" }
+    if [[ "$start" == *$'\0'* ]]; then
+      command cat "$file" || code=$?
+      continue
+    fi
+    # Eight columns, so that tabs stop where they would have.
+    if (( $+commands[bat] )); then
+      BAT_THEME="${BAT_THEME:-ansi}" command bat --color=always --style=plain --paging=never --wrap=never --tabs=0 -- "$file"
+    else
+      command cat "$file"
+    fi | LC_ALL=C command awk -v signs="$signs" '
+      BEGIN { split(signs, sign, ",") }
+      {
+        n = sprintf("%7d", NR); out = ""
+        for (i = 1; i <= 7; i++) { c = substr(n, i, 1); out = out sign[c == " " ? 1 : c + 2] }
+        print out " " $0
+      }'
+    (( pipestatus[1] )) && code=$pipestatus[1]
+  done
+  return code
+}
+
 # --- ssh -------------------------------------------------------------------
 
 # Interactive logins get this same integration on the other end. Anything else
@@ -305,6 +346,7 @@ _kubbur_setup() {
   fi
   # [local]
   (( $+commands[eza] && ! $+functions[eza] )) && functions[eza]='_kubbur_eza "$@"'
+  (( $+functions[cat] )) || functions[cat]='_kubbur_cat "$@"'
   # [end]
   (exit $code)
   _kubbur_precmd

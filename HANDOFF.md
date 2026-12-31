@@ -7,7 +7,7 @@ Where the work stands, for whoever picks it up next, on the Mac or on the Raspbe
   what you left, and what you are unsure about. Replace what is old, so that it stays about a page.
 - Work on the branch named here. Only the Mac, with the user there, merges into `main` and publishes.
 
-## Now (2026-12-29)
+## Now (2026-12-30)
 
 `main` is 0.8.0, published. The Pi's task, fewer crates and faster builds, is done on `fewer-crates` and
 waits for the Mac. Tests (three times), lint for both systems and the bench pass there for every change.
@@ -15,6 +15,7 @@ waits for the Mac. Tests (three times), lint for both systems and the bench pass
 | Who | Branch | What |
 | --- | --- | --- |
 | Mac | `fewer-crates` | try it as below, then merge |
+| Mac | `cat-numbers` | then this one, which starts from there |
 | Pi | | nothing under way |
 
 ## What is on `fewer-crates`
@@ -49,6 +50,13 @@ Window, memory, idle and output speed did not change.
 4. Your own config, launch files and the tabs saved by 0.8.0 still open. A mistake in the config says its line.
 5. Zoom, and a display with another scale: text stays sharp.
 6. Time `cargo build --release` from nothing and after touching `main.rs`: 17 and 8 s before.
+
+## What is on `cat-numbers`
+
+One change: `cat FILE` typed at the prompt has line numbers, and colours if `bat` is installed (`_kubbur_cat` in
+`shell/kubbur.zsh`). The numbers are private characters that `src/tab.rs` draws as pale digits and that copying leaves
+out as it does icons. Tried on the Pi with the real `bat` 0.25 and with the `awk` that macOS has its own from; not on a
+Mac. If CoreText is reverted, nothing here needs it. It is something new to use, so raise the version when it is merged.
 
 ## Next, if wanted
 

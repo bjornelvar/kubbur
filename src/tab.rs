@@ -1206,10 +1206,14 @@ impl Tab {
                 if cursor_shape == CursorShape::Block && cursor.point == Point::new(line, Column(column)) {
                     fg = theme.background;
                 }
+                let number = blocks::line_number(cell.c);
+                if number.is_some() {
+                    fg = mix(theme.foreground, default_bg, 0.6);
+                }
                 let (x, y) = (pad + column as f32 * cw, row_y(row));
                 let face = Face { bold: flags.contains(Flags::BOLD), italic: flags.contains(Flags::ITALIC) };
                 if cell.c != '\t' {
-                    gpu.glyph(frame, &m, x, y, cell.c, face, fg, 1.0);
+                    gpu.glyph(frame, &m, x, y, number.unwrap_or(cell.c), face, fg, 1.0);
                 }
                 for c in cell.zerowidth().into_iter().flatten().filter(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}' | '\u{200d}')) {
                     gpu.mark(frame, &m, x, y, *c, face, fg, 1.0);

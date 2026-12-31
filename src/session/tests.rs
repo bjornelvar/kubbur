@@ -403,7 +403,7 @@ fn other_uses_of_ssh_are_left_alone() {
         shell.run(command, i as u64 + 1);
     }
     // The stand-in logs how many arguments it got; ours would add "-t" and the script.
-    shell.run("cat ~/calls", uses.len() as u64 + 1);
+    shell.run("command cat ~/calls", uses.len() as u64 + 1);
     let given: Vec<String> = uses.iter().map(|u| u.rsplit("| ").next().unwrap().split(' ').skip(1).count().to_string()).collect();
     assert_eq!(command(&shell, uses.len() as u64).2, given.join("\n"));
 }
@@ -709,6 +709,49 @@ line.log' kept src/a.log"#;
     assert_eq!(run(5, "ls | cat"), "args: -a");
     run(6, "mkdir ~/own; echo mine > ~/own/theme.yml");
     assert_eq!(run(7, "EZA_CONFIG_DIR=~/own ls"), "args: -a\nmine");
+}
+
+#[test]
+fn cat_numbers_the_lines_of_files_you_look_at() {
+    // Only the system's folders, so no bat, until one that says what it was given is put there.
+    let rc = r#"path=(/usr/bin /bin); mkdir -p ~/bin
+print -r -- '#!/bin/sh
+echo "$BAT_THEME $*"' > ~/bin/bat; chmod +x ~/bin/bat
+print -l 'fn a() {' $'\tb' '' '  c' > "a b.rs"; print -rn 'no end' > -dash; print -n 'x\0y\n' > binary; : > empty
+yes 0123456789 | head -c 2000000 > big
+show() { cat "a b.rs" }"#;
+    let shell = Shell::start("cat", rc, "", &[]);
+    shell.wait_prompt(0);
+    let numbers = |text: &str| text.chars().map(|c| crate::blocks::line_number(c).unwrap_or(c)).collect::<String>();
+    let run = |id: u64, line: &str| {
+        shell.run(line, id + 1);
+        numbers(&output_text(&shell.session.state.lock().term, id).unwrap())
+    };
+    let plain = "fn a() {\n\tb\n\n  c";
+    let numbered = "      1 fn a() {\n      2 \tb\n      3\n      4   c";
+    assert_eq!(run(0, "cat 'a b.rs'"), numbered);
+    let copied = {
+        let state = shell.session.state.lock();
+        copy_text(&state.term, state.blocks.get(0).unwrap()).unwrap()
+    };
+    assert_eq!(copied, format!("cat 'a b.rs'\n{plain}"));
+    // Each file from 1, and what cat has to say of one that is not there.
+    let two = run(1, "cat ./-dash empty nope 'a b.rs'");
+    assert!(two.starts_with("      1 no end\ncat: nope: ") && two.ends_with(numbered), "{two}");
+    assert_eq!(command(&shell, 1).1, Some(1));
+    // All that is not a look at a text file.
+    for (id, line) in (2..).zip(["cat < 'a b.rs'", "cat 'a b.rs' | cat", "print -r -- \"$(cat 'a b.rs')\"", "show", "command cat 'a b.rs'"]) {
+        assert_eq!(run(id, line), plain, "{line}");
+    }
+    assert!(run(7, "cat -n 'a b.rs'").contains("1\tfn a"));
+    assert!(run(8, "cat binary").starts_with('x'));
+    // So long that its own prompt is gone, and all that was numbered before it.
+    shell.run("cat big", 10);
+    assert!(!screen(&shell.session.state.lock()).contains(|c| crate::blocks::line_number(c).is_some()));
+    shell.run("clear; path=(~/bin $path)", 11);
+    let bat = "--color=always --style=plain --paging=never --wrap=never --tabs=0 --";
+    assert_eq!(run(11, "cat 'a b.rs'").replace('\n', ""), format!("      1 ansi {bat} a b.rs"));
+    assert_eq!(run(12, "BAT_THEME=mine cat empty").replace('\n', ""), format!("      1 mine {bat} empty"));
 }
 
 #[test]

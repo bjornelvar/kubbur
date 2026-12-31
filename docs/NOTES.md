@@ -35,6 +35,9 @@ A click in a typed line that has tabs in it (from a paste) lands a few character
 off, and lines above a `for>` or `quote>` prompt cannot be reached. With the scrollback full and
 output pouring in, search highlights can be a few lines off for up to 250 ms.
 
+`cat` with line numbers: the rest of a line too long for the window starts at the left edge, not after the
+number. `bat` could break such lines itself, but then they would be copied broken.
+
 ## Tried and dropped
 
 - Joining the 1 KB reads a Mac terminal gives into bigger ones: 2 to 3% slower (17 MB in 130 ms, not 126).
@@ -85,6 +88,8 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 - Option+forward-delete (fn+Option+Backspace) deletes the word after the cursor in zsh.
 - Cmd+Shift+W with three tabs closes all; with a command running in any of them it asks once ("Close again"), then ends them. Cmd+Shift+T brings the tabs back one by one.
 
+- `cat` of a source file, with and without `bat`: pale line numbers, tabs in line, and neither Cmd+C on the block nor
+  on a selection takes the numbers along. `cat` of a file over 1 MB, and `cat FILE | less`: no numbers.
 - Glyphs come from `src/fonts/coretext.rs`, no longer from crossfont: `HANDOFF.md` has the steps.
 - The config file, launch files and saved tabs are read by `src/toml.rs`: your own still work, and a mistake in one says its line.
 
