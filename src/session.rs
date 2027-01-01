@@ -208,6 +208,15 @@ impl State {
         self.changes += 1;
     }
 
+    /// Output that did not end its last line would have the prompt behind it, and a block is found by
+    /// how its rows begin. zsh starts a line of its own there, bash does not.
+    fn fresh_line(&mut self) {
+        if self.term.grid().cursor.point.column.0 > 0 {
+            self.term.carriage_return();
+            self.term.linefeed();
+        }
+    }
+
     /// Many prompts begin with a blank line, to stand apart from what is above. At the top of the
     /// screen there is nothing above, so the prompt goes there instead.
     fn close_gap(&mut self) {
@@ -250,6 +259,7 @@ impl State {
         match mark {
             Mark::Numbers(lines) => self.numbers = lines.map(Numbers::new),
             Mark::PromptStart(source) => {
+                self.fresh_line();
                 self.close_gap();
                 self.input = (self.blocks.begin(source), 0);
                 self.term.set_tag(Some(self.input));

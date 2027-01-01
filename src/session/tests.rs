@@ -8,6 +8,8 @@ use crate::blocks::{block_at, copy_text, neighbour, output_text, range};
 use crate::term::grid::{Cell, Scroll};
 use crate::term::select::{Selection, SelectionType, Side};
 
+mod stream;
+
 const SIZE: Size = Size { columns: 60, rows: 12 };
 
 struct Shell {
@@ -18,6 +20,11 @@ struct Shell {
 impl Shell {
     /// `rc` becomes the user's .zshrc in a throwaway home directory.
     fn start(name: &str, rc: &str, history: &str, run: &[&str]) -> Self {
+        Self::start_with(name, rc, history, run, |_| {})
+    }
+
+    /// The same with some other settings.
+    fn start_with(name: &str, rc: &str, history: &str, run: &[&str], change: impl Fn(&mut Config)) -> Self {
         let home = std::env::temp_dir().join(format!("kubbur-test-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join(".zshrc"), format!("PS1='%% '\nHISTFILE=~/.hist HISTSIZE=100\nfc -R\n{rc}")).unwrap();
@@ -28,6 +35,7 @@ impl Shell {
         config.shell.args = vec![format!("HOME={}", home.display()), "zsh".into(), "-i".into()];
         let run = run.iter().map(|s| s.to_string()).collect();
         config.notify_after = 1;
+        change(&mut config);
         let spawn = Spawn { size: SIZE, cell: (8, 16), dir: Some(home), run, greeting: None };
         let notes = Arc::new(Mutex::new(Vec::new()));
         let sink = notes.clone();
@@ -616,11 +624,10 @@ fn a_sync_that_never_ends_is_cut_off_under_constant_output() {
 fn marks_keep_their_place_among_text_held_by_a_sync() {
     let (mut state, _sent) = bare_state();
     // The prompt mark comes while "old" is still in the sync buffer.
-    state.advance(b"\x1b[?2026hold\x1b]133;A;kubbur=local\x07new");
-    assert_eq!(screen(&state).trim_end(), "oldnew");
-    assert_eq!(line_tag(&state, 0), None);
-    assert_eq!(line_tag(&state, 2), None);
-    assert_eq!(line_tag(&state, 3), Some(0));
+    state.advance(b"\x1b[?2026hold\r\x1b]133;A;kubbur=local\x07n");
+    assert_eq!(screen(&state).trim_end(), "nld");
+    assert_eq!(line_tag(&state, 0), Some(0));
+    assert_eq!(line_tag(&state, 1), None);
 }
 
 #[test]
@@ -629,8 +636,8 @@ fn programs_cannot_forge_block_tags() {
     state.advance(b"\x1b]8;;kubbur-block:7:0\x07a\x1b]8;;\x07\x1b]8;;\x01kubbur-block:7:0\x07b");
     assert_eq!(line_tag(&state, 0), None);
     assert_eq!(line_tag(&state, 1), None);
-    state.advance(b"\x1b]133;A;kubbur=local\x07c");
-    assert_eq!(line_tag(&state, 2), Some(0));
+    state.advance(b"\r\x1b]133;A;kubbur=local\x07c");
+    assert_eq!(line_tag(&state, 0), Some(0));
 }
 
 #[test]
