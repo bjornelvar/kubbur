@@ -307,6 +307,28 @@ fn programs_are_told_the_size_of_the_window() {
 }
 
 #[test]
+fn zsh_survives_the_smallest_window() {
+    // It is up to zsh, which ends with an error when a line longer than the screen is edited in
+    // one of 6 columns or fewer.
+    const KEYS: &[&str] = &["printf '\\e[5;10r\\e[3S'\r", "echo j q j\r", "printf 'no line feed'\r", "cat ~/.zshrc", "\x1b[A", "\x1b[A", "\x0c", "\x01", "\x05", "\x15", "\t", "\x1b[D", "\x03", "q"];
+    let mut shell = Shell::start("smallest", "", "", &[]);
+    shell.wait_prompt(0);
+    let mut rng = crate::session::fuzz::Rng(1);
+    let smallest = Size { columns: crate::tab::MIN_COLUMNS, rows: crate::tab::MIN_ROWS };
+    for _ in 0..8 {
+        shell.session.resize(smallest, (8, 16));
+        for _ in 0..40 {
+            shell.session.write(*rng.pick(KEYS));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        shell.session.resize(SIZE, (8, 16));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    shell.session.write("\x03\x15echo still $((40 + 2))\r");
+    shell.wait("zsh", |s| screen(s).contains("still 42"));
+}
+
+#[test]
 fn a_flood_of_output_leaves_the_end_and_the_blocks() {
     let shell = Shell::start_with("flood", "", "", &[], |config| config.scrollback = 500);
     shell.wait_prompt(0);

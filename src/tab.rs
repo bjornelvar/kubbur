@@ -117,9 +117,9 @@ pub struct Tab {
     pub failed: bool,
 }
 
-/// The least a shell is ever told. zsh 5.9 aborts when it gets a terminal of 2 by 2, which
-/// is what a window dragged down to a sliver would give it.
-pub const MIN_COLUMNS: usize = 4;
+/// The least a shell is ever told, also in a window dragged down to a sliver. zsh 5.9 aborts in a
+/// terminal of 2 by 2, and in one of 6 columns or fewer when a longer line is edited.
+pub const MIN_COLUMNS: usize = 8;
 pub const MIN_ROWS: usize = 3;
 
 /// How many cells of `cell` pixels fit in `px` between two paddings, but never fewer than `min`.
@@ -1640,7 +1640,7 @@ mod tests {
         assert_eq!(cells(0, 8.0, 10.0, MIN_ROWS), MIN_ROWS);
         assert_eq!(cells(100, 8.0, 65535.0, MIN_ROWS), MIN_ROWS);
         assert_eq!(cells(1010, 8.0, 5.0, MIN_COLUMNS), 125);
-        assert_eq!((MIN_COLUMNS, MIN_ROWS), (4, 3));
+        assert_eq!((MIN_COLUMNS, MIN_ROWS), (8, 3));
     }
 
     #[test]
