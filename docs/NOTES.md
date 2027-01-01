@@ -14,6 +14,9 @@ only the one-line Cmd+I lookup; nothing more of it.
 - A bug fix comes with a test that failed before it. Release builds abort on a panic, which
   closes every tab, so nothing a program prints may cause one (`src/session/fuzz.rs`;
   set `KUBBUR_FUZZ_SEEDS` for a longer run).
+- `tests/app.rs` drives the app itself on Linux, with a keyboard and a mouse in a display that nobody sees, in
+  45 s. One that fails leaves a picture in `dist/failed-NAME.png`. `KUBBUR_APP_STEPS=5000 KUBBUR_APP_SEED=7
+  cargo test --test app anything` presses keys at random for longer.
 - The Mac build can only be type-checked in the container. Keep Mac-only code small and
   list what to try below.
 
@@ -38,6 +41,15 @@ output pouring in, search highlights can be a few lines off for up to 250 ms.
 
 Lines that `cat` numbered and that went on in a second row keep the empty space from below the number when the
 window gets wider or narrower, now somewhere in the line. Copying leaves it out.
+
+What `tests` turned up and was left as it is:
+
+- A match in the bottom rows of the screen is behind the search bar, as there is nothing further down to scroll to.
+- Search does not find letters that are stored as a letter and an accent, as in file names from some Macs: `ó` typed
+  is one character, and `o` finds them.
+- A copied tab picks up some of the spaces it skipped once the window has had another width.
+- Escape on a notice closes it, and is sent to the program too.
+- With fewer rows, what is below the cursor goes, text or not. The shell writes its own lines again.
 
 ## Tried and dropped
 

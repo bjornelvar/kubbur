@@ -187,6 +187,7 @@ folder, which is deleted once the shell has read it, and starts your login shell
 ## Development without a Mac
 
     docker compose run --rm dev                                              # tests
+    docker compose run --rm dev cargo test --test app                        # only those that drive the app
     docker compose run --rm dev cargo check --target aarch64-apple-darwin    # macOS types
     docker compose run --rm dev scripts/shot.sh SCENARIO                     # drive and screenshot
 

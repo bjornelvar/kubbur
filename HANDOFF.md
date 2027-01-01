@@ -7,14 +7,34 @@ Where the work stands, for whoever picks it up next, on the Mac or on the Raspbe
   what you left, and what you are unsure about. Replace what is old, so that it stays about a page.
 - Work on the branch named here. Only the Mac, with the user there, merges into `main` and publishes.
 
-## Now (2026-12-31)
+## Now (2027-01-01)
 
 `main` is 0.9.0, published. `fewer-crates`, `mac-action` and `cat-numbers` are merged into it and can be deleted.
 
 | Who | Branch | What |
 | --- | --- | --- |
-| Mac | `zero-crates` | try it by hand, then merge it and publish 0.10.0 |
+| Mac | `tests`, which has all of `zero-crates` | try it by hand, then merge it and publish 0.10.0 |
 | Pi | | nothing under way |
+
+## `tests`: many more tests, and what they found
+
+`cargo test` has some 340 tests within the program, 32 that drive the app on Linux (`tests/app.rs`, 50 s) and 4 of the
+command line. Before, there were 154. They run 95% of the lines. Of a hundred small mistakes put into the code
+one at a time, about 80 were noticed; most of the others change nothing that can be seen.
+
+Fixed, each with a test that failed before. All but the last are on the Mac too:
+
+- In another width the cursor could end up some characters off in a long line, or the line get an empty row in it.
+- A window of 6 columns or fewer could make zsh crash, and close the tab. 8 is now the least a shell is told.
+- Over ssh with bash, output without a line feed at its end made the next block disappear.
+- `setopt no_unset` or `ignore_braces` in `~/.zshenv` broke the shell integration.
+- A selection that scrolled off the bottom stayed on the last line, with other text.
+- `reset` left the colours that programs had set.
+- `"#+12345"` was a colour, and 59.96 seconds were 60.0.
+- Letting go of Cmd was noticed late on Linux.
+
+What was found and left is under "Known limits" in `docs/NOTES.md`. The app tests do not run on the Mac:
+there it is still `scripts/try.sh`. **To try there:** narrow and widen a window with a long line half typed.
 
 ## `zero-crates`: no crates at all
 
