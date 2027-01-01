@@ -5,7 +5,16 @@ use super::parser::Processor;
 use super::select::Side;
 use super::*;
 
+mod erasing;
+mod model;
+mod moving;
+mod parsing;
+mod printing;
+mod resizing;
+mod scrolling;
 mod selecting;
+mod settings;
+mod styles;
 
 struct Screen {
     term: Term,

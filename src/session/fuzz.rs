@@ -454,6 +454,6 @@ fn any_key_encodes_or_is_ignored() {
 }
 
 /// How many seeds to run: `fallback`, or KUBBUR_FUZZ_SEEDS where more is wanted.
-fn seeds(fallback: u64) -> u64 {
+pub(crate) fn seeds(fallback: u64) -> u64 {
     std::env::var("KUBBUR_FUZZ_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(fallback)
 }
