@@ -189,7 +189,8 @@ pub const THEMES: [(&str, Theme); 4] = [
 fn parse_hex(s: &str) -> Result<Rgb, String> {
     let digits = s.strip_prefix('#').unwrap_or(s);
     match u32::from_str_radix(digits, 16) {
-        Ok(v) if digits.len() == 6 => Ok(hex(v)),
+        // A plus sign would be let through too.
+        Ok(v) if digits.len() == 6 && !digits.starts_with('+') => Ok(hex(v)),
         _ => Err(format!("\"{s}\" is not a colour like \"#1a2b3c\"")),
     }
 }
@@ -513,5 +514,90 @@ mod tests {
         let launch: Launch = toml::parse(include_str!("../examples/launch/work.toml")).unwrap();
         assert_eq!(launch.windows.len(), 2);
         assert_eq!(launch.windows[0].tabs.len(), 2);
+    }
+
+    #[test]
+    fn colours_are_six_digits() {
+        for (text, colour) in [("#1a2B3c", [0x1a, 0x2b, 0x3c]), ("ffffff", [255; 3]), ("#000000", [0; 3])] {
+            assert_eq!(parse_hex(text), Ok(colour));
+        }
+        for text in ["", "#", "#fff", "#1234567", "##12345", "#12345g", "#+12345", "+12345", "-12345", " 123456", "#12345þ", "red"] {
+            assert!(parse_hex(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_setting_has_its_limits() {
+        for (text, about) in [
+            ("[font]\nsize = 3.9", "font.size"),
+            ("[font]\nsize = 101", "font.size"),
+            ("[font]\nsize = nan", "font.size"),
+            ("[font]\nsize = '13'", "a number"),
+            ("[font]\nfamily = 3", "text in quotes"),
+            ("[window]\ncolumns = 1001", "at most 1000"),
+            ("[window]\nrows = -1", "whole number"),
+            ("[window]\npadding = 65536", "65535"),
+            ("option_as_alt = 'up'", "option_as_alt"),
+            ("scrollback = -1", "whole number"),
+            ("scrollback = 1.5", "whole number"),
+            ("restore = 1", "true or false"),
+            ("[colors]\nansi = ['#000000']", "16"),
+            ("[colors]\nansi = '#000000'", "list"),
+            ("[colors]\nbackground = '#00000'", "#00000"),
+            ("[tints]\npi = 'blue'", "blue"),
+            ("[ask]\ncommand = 'claude'", "list"),
+            ("[shell]\nprogram = ['zsh']", "text in quotes"),
+            ("colour = 1", "have: theme"),
+            ("[colors]\nbg = '#000000'", "have: background"),
+        ] {
+            let error = Config::parse(text).unwrap_err();
+            assert!(error.contains(about), "{text:?}: {error}");
+        }
+        for text in ["[font]\nsize = 4", "[font]\nsize = 100", "[window]\ncolumns = 1000\nrows = 1000", "scrollback = 0", "notify_after = 0", "[ask]\ncommand = []"] {
+            assert!(Config::parse(text).is_ok(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn colours_of_your_own_take_the_place_of_the_theme() {
+        let ansi: Vec<String> = (0..16).map(|n| format!("'#{n:02x}{n:02x}{n:02x}'")).collect();
+        let text = format!("theme = 'light'\nssh_tint = false\n[colors]\ncursor = '#010203'\nansi = [{}]\n[tints]\npi = '#040506'\n'~/work' = '070809'", ansi.join(", "));
+        let theme = Config::parse(&text).unwrap().theme().unwrap();
+        let light = &THEMES[1].1;
+        assert_eq!((theme.background, theme.foreground, theme.cursor), (light.background, light.foreground, [1, 2, 3]));
+        assert_eq!(theme.ansi, std::array::from_fn(|n| [n as u8; 3]));
+        let work = home().join("work").to_string_lossy().into_owned();
+        assert!(!theme.tints.hosts);
+        assert_eq!(theme.tints.listed, [("pi".to_string(), [4, 5, 6]), (work, [7, 8, 9])]);
+    }
+
+    #[test]
+    fn the_home_folder_is_written_out() {
+        for (path, full) in [("~", home()), ("~/a b", home().join("a b")), ("~/", home().join("")), ("/a/~", "/a/~".into()), ("~me/x", "~me/x".into()), ("", "".into()), ("a", "a".into())] {
+            assert_eq!(expand_home(path), full, "{path}");
+        }
+    }
+
+    /// How much two colours differ in lightness, from 1 to 21, as the guidelines for the web count it.
+    fn contrast(a: Rgb, b: Rgb) -> f64 {
+        let light = |c: Rgb| {
+            let part = |v: u8| (v as f64 / 255.0).powf(2.2);
+            0.2126 * part(c[0]) + 0.7152 * part(c[1]) + 0.0722 * part(c[2]) + 0.05
+        };
+        light(a).max(light(b)) / light(a).min(light(b))
+    }
+
+    #[test]
+    fn every_theme_can_be_read() {
+        for (name, theme) in &THEMES {
+            let on = |colour| contrast(colour, theme.background);
+            assert!(on(theme.foreground) > 7.0, "{name}: text {:.1}", on(theme.foreground));
+            assert!(contrast(theme.foreground, theme.selection) > 4.0, "{name}: selected text");
+            assert!(on(theme.cursor) > 3.0 && on(theme.accent) > 3.0, "{name}: cursor or accent");
+            // Red to cyan, plain and bright: what programs write in.
+            for n in (1..7).chain(9..15) {
+                assert!(on(theme.ansi[n]) > 2.5, "{name}: colour {n} {:.1}", on(theme.ansi[n]));
+            }
+        }
     }
 }

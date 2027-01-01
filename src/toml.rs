@@ -331,7 +331,7 @@ impl<'a> Parser<'a> {
 
     /// A character by its number.
     fn code(&mut self, digits: usize) -> Result<char> {
-        let code = self.rest.get(..digits).and_then(|d| char::from_u32(u32::from_str_radix(d, 16).ok()?));
+        let code = self.rest.get(..digits).and_then(|d| char::from_u32(from_digits(d, 16)? as u32));
         let Some(c) = code else { return self.error("there is no such character") };
         self.rest = &self.rest[digits..];
         Ok(c)
@@ -392,10 +392,15 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// Only digits: the standard library would take a sign before them.
+fn from_digits(digits: &str, radix: u32) -> Option<i128> {
+    digits.chars().all(|c| c.is_digit(radix)).then(|| i128::from_str_radix(digits, radix).ok()).flatten()
+}
+
 fn number(word: &str) -> Option<Value> {
     for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
         if let Some(digits) = word.strip_prefix(prefix) {
-            return i128::from_str_radix(digits, radix).ok().map(Value::Whole);
+            return from_digits(digits, radix).map(Value::Whole);
         }
     }
     word.parse().map(Value::Whole).or_else(|_| word.parse().map(Value::Fraction)).ok()
@@ -441,6 +446,7 @@ pub fn quote(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::fuzz::{Rng, seeds};
 
     #[derive(Debug, Default, PartialEq)]
     struct Test {
@@ -533,5 +539,97 @@ mod tests {
     fn quoted_text_reads_back() {
         let text = "a \"b\" 'c' \\ \n\r\t\0\u{7f}\u{85} Þ 😀";
         assert_eq!(read(&format!("text = {}", quote(text))).text, text);
+    }
+
+    #[test]
+    fn a_plus_sign_is_no_digit() {
+        for text in ["text = \"\\u+041\"", "text = \"\\x+1\"", "whole = 0x+1F", "whole = 0x-1", "whole = 0b+1", "whole = 0x"] {
+            assert!(parse::<Test>(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn values_that_look_like_others() {
+        // (number, whole, text) that can be read from it, if any.
+        for (value, number, whole, text) in [
+            ("1", true, true, false), ("1.0", true, false, false), ("-1", true, false, false), ("1e3", true, false, false), ("'1'", false, false, true),
+            ("true", false, false, false), ("[]", false, false, false), ("{}", false, false, false), ("2024-01-01", false, false, false), ("True", false, false, false),
+            ("1,", false, false, false), ("", false, false, false), ("#", false, false, false), ("''''", false, false, false), ("--1", false, false, false),
+        ] {
+            let reads = |name| parse::<Test>(&format!("{name} = {value}")).is_ok();
+            assert_eq!((reads("number"), reads("whole"), reads("text")), (number, whole, text), "{value}");
+        }
+    }
+
+    /// The same settings written by someone with other habits each time.
+    fn written(rng: &mut Rng, test: &Test, path: &str, out: &mut String) {
+        let end = |rng: &mut Rng| *rng.pick(&["\n", "\r\n", "  # why = 'not'\n", "\n\n# [table]\n\t", "\n"]);
+        let equals = |rng: &mut Rng| *rng.pick(&[" = ", "=", "\t=  "]);
+        let text = |rng: &mut Rng, text: &str| {
+            let plain = !text.contains(['\'', '\n', '\r']);
+            match rng.below(3) {
+                0 if plain => format!("'{text}'"),
+                1 if !text.contains("'''") && !text.contains('\r') && !text.ends_with('\'') => format!("'''\n{text}'''"),
+                _ => quote(text),
+            }
+        };
+        let list: Vec<String> = test.list.iter().map(|item| text(rng, item)).collect();
+        let list = list.join(rng.pick(&[", ", ",", "\n , # one\n"])) + if !list.is_empty() && rng.below(2) == 0 { ",\n" } else { "" };
+        let whole = match rng.below(3) {
+            0 => format!("0x{:x}", test.whole),
+            1 => format!("+{}", test.whole),
+            _ => test.whole.to_string(),
+        };
+        let mut lines = vec![format!("text{}{}", equals(rng), text(rng, &test.text)), format!("list{}[{list}]", equals(rng)), format!("whole{}{whole}", equals(rng)), format!("\"number\"{}{:?}", equals(rng), test.number)];
+        lines.extend(test.on.map(|on| format!("on{}{on}", equals(rng))));
+        let pairs: Vec<(String, u64)> = test.table.iter().map(|(name, n)| (quote(name), *n)).collect();
+        let form = rng.below(3);
+        if form == 0 {
+            lines.push(format!("table = {{{}}}", pairs.iter().map(|(name, n)| format!("{name} = {n}")).collect::<Vec<_>>().join(", ")));
+        } else if form == 1 {
+            lines.extend(pairs.iter().map(|(name, n)| format!("table . {name}{}{n}", equals(rng))));
+        }
+        for i in (1..lines.len()).rev() {
+            lines.swap(i, rng.below(i + 1));
+        }
+        for line in lines {
+            *out += &(line + end(rng));
+        }
+        if form == 2 {
+            *out += &format!("[{path}table]{}", end(rng));
+            for (name, n) in pairs {
+                *out += &format!("{name} = {n}{}", end(rng));
+            }
+        }
+        for inner in &test.tests {
+            *out += &format!("[[ {path}test ]]{}", end(rng));
+            written(rng, inner, &format!("{path}test."), out);
+        }
+    }
+
+    fn random(rng: &mut Rng, depth: usize) -> Test {
+        const PARTS: &[&str] = &["a", "b c", "#", "'", "\"", "\\", "\n", "\r", "\t", "þ", "日", "=", "]", "\u{0}", "'''", "\"\"\"", "\\n", " "];
+        let text = |rng: &mut Rng| (0..rng.below(5)).map(|_| *rng.pick(PARTS)).collect::<String>();
+        Test {
+            text: text(rng),
+            list: (0..rng.below(4)).map(|_| text(rng)).collect(),
+            whole: rng.next() as u16,
+            number: rng.below(1000) as f32 / 8.0,
+            on: [None, Some(true), Some(false)][rng.below(3)],
+            table: (0..rng.below(4)).map(|_| (text(rng), rng.next() >> 1)).collect(),
+            tests: (0..if depth > 0 { rng.below(3) } else { 0 }).map(|_| random(rng, depth - 1)).collect(),
+        }
+    }
+
+    #[test]
+    fn settings_come_back_however_they_are_written() {
+        for seed in 1..=seeds(1000) {
+            let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let test = random(&mut rng, 2);
+            let mut text = String::new();
+            written(&mut rng, &test, "", &mut text);
+            let found = parse::<Test>(&text).unwrap_or_else(|e| panic!("seed {seed}: {e} in\n{text}"));
+            assert_eq!(found, test, "seed {seed}:\n{text}");
+        }
     }
 }
