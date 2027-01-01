@@ -47,6 +47,46 @@ fn no_text_is_lost_whatever_the_sizes() {
 }
 
 #[test]
+fn the_cursor_stays_on_its_character() {
+    for seed in 0..seeds(300) {
+        let mut rng = Rng(seed * 53 + 11);
+        // No character is there twice.
+        let mut next = 0xff;
+        let mut line = |rng: &mut Rng| {
+            let length = [1, 5, 20, 70][rng.below(4)];
+            // Every fifth or so is wide.
+            (0..length).map(|_| { next += 1; char::from_u32(if rng.below(5) == 0 { 0x4e00 + next } else { next }).unwrap() }).filter(|c| crate::term::width(*c).is_some_and(|width| width > 0)).collect::<String>()
+        };
+        let text = (0..1 + rng.below(10)).map(|_| line(&mut rng)).collect::<Vec<_>>().join("\r\n");
+        let size = |rng: &mut Rng| (MIN_COLUMNS + rng.below(30), MIN_ROWS + rng.below(12));
+        let (columns, rows) = size(&mut rng);
+        let mut screen = Screen::new(columns, rows, &text);
+        let mut all = screen.text().trim_end().to_string();
+        let (line, column) = (rng.below(rows) as i32, rng.below(columns));
+        let on = screen.cell(line, column).c;
+        if on == ' ' {
+            continue;
+        }
+        screen.print(&format!("\x1b[{};{}H", line + 1, column + 1));
+        for step in 0..6 {
+            let (columns, rows) = size(&mut rng);
+            screen.resize(columns, rows);
+            let at = screen.cursor();
+            // With more than a screenful below it, its line is above the screen and it cannot follow.
+            let above = (screen.term.topmost_line().0..0).any(|line| screen.term.grid()[Line(line)].cells().iter().any(|cell| cell.c == on));
+            if at.0 == 0 && above {
+                break;
+            }
+            assert_eq!(screen.cell(at.0, at.1).c, on, "seed {seed}, step {step}: at {at:?} in {columns} by {rows}");
+            // When it gets too small, only what is below the cursor goes.
+            let left = screen.text().trim_end().to_string();
+            assert!(all.starts_with(&left) && left.contains(on), "seed {seed}, step {step}: at {at:?} in {columns} by {rows}\n{left}\n{all}");
+            all = left;
+        }
+    }
+}
+
+#[test]
 fn the_colours_and_tags_go_along() {
     let mut screen = Screen::new(20, 4, "");
     screen.term.set_tag(Some((3, 1)));

@@ -464,7 +464,7 @@ impl Grid {
 
     /// How many rows there are below the cursor's.
     fn below_cursor(&self) -> usize {
-        self.lines - self.cursor.point.line.0 as usize - 1
+        (self.lines as i32 - self.cursor.point.line.0 - 1) as usize
     }
 
     fn grow_columns(&mut self, reflow: bool, columns: usize) {
@@ -495,7 +495,8 @@ impl Grid {
             }
 
             // Take as many cells as fit, but not half a wide character.
-            let mut room = columns - above.cells.len();
+            let end = above.cells.len();
+            let mut room = columns - end;
             let mut take = room.min(row.cells.len());
             let split = row.cells[take - 1].flags.contains(Flags::WIDE_CHAR);
             if split {
@@ -513,15 +514,17 @@ impl Grid {
 
             let below_cursor = self.below_cursor();
             if below == below_cursor {
-                let mut to = self.back(self.cursor.point, room);
+                // It goes up with the cells it is on. That row may be in the history.
+                let column = self.cursor.point.column.0;
+                let mut up = column < room;
+                self.cursor.point.column = Column(if up { end + column } else { column - room });
                 // Nothing of the cursor's row is left: it goes to the end of the one above.
-                if to.column.0 == 0 && row.is_empty() {
+                if column == room && row.is_empty() {
                     self.cursor.input_needs_wrap = true;
-                    to = self.back(to, 1);
+                    self.cursor.point.column = self.last_column();
+                    up = true;
                 }
-                self.cursor.point.column = to.column;
-                let up = self.cursor.point.line.0 - to.line.0;
-                if up != 0 && row.is_empty() {
+                if up && row.is_empty() {
                     continue;
                 }
                 moved += up as usize;
@@ -572,9 +575,10 @@ impl Grid {
         let mut rows: VecDeque<Row> = VecDeque::with_capacity(old.len());
         // What did not fit in the row above, and goes in front of the next one.
         let mut carried: Vec<Cell> = Vec::new();
+        let mut with_cursor = false;
         for (below, mut row) in (0..old.len()).rev().zip(old) {
             if !carried.is_empty() {
-                if below == self.below_cursor() {
+                if below == self.below_cursor() && !std::mem::take(&mut with_cursor) {
                     self.cursor.point.column += carried.len();
                 }
                 row.used += carried.len();
@@ -594,10 +598,12 @@ impl Grid {
                     break;
                 }
                 // Half a wide character does not stay.
+                let mut kept = columns;
                 if row.cells.len() >= columns && row.cells[columns - 1].flags.contains(Flags::WIDE_CHAR) {
                     let mut spacer = Cell::default();
                     spacer.flags.insert(Flags::LEADING_WIDE_CHAR_SPACER);
                     rest.insert(0, std::mem::replace(&mut row[Column(columns - 1)], spacer));
+                    kept -= 1;
                 }
                 // Where one did not fit before, it may now.
                 if rest.last().is_some_and(|last| last.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)) {
@@ -617,16 +623,21 @@ impl Grid {
                 let goes_on = rest.last().is_some_and(|last| last.flags.contains(Flags::WRAPLINE));
                 if goes_on && below >= 1 && rest.len() < columns {
                     rest.last_mut().unwrap().flags.remove(Flags::WRAPLINE);
+                    if below == self.below_cursor() && self.cursor.point.column.0 >= kept {
+                        self.cursor.point.line += 1;
+                        self.cursor.point.column -= kept;
+                        with_cursor = true;
+                    }
                     carried = rest;
                     break;
                 }
                 // One row more: what is above moves up, the cursor with it.
                 let below_cursor = self.below_cursor();
-                if below < below_cursor || (below == below_cursor && self.cursor.point.column.0 < columns) {
-                    self.cursor.point.line = Line((self.cursor.point.line.0 - 1).max(0));
+                if below < below_cursor || (below == below_cursor && self.cursor.point.column.0 < kept) {
+                    self.cursor.point.line -= 1;
                 }
-                if below == below_cursor && self.cursor.point.column.0 >= columns {
-                    self.cursor.point.column -= columns;
+                if below == below_cursor && self.cursor.point.column.0 >= kept {
+                    self.cursor.point.column -= kept;
                 }
                 row = Row::from(rest, columns);
                 if below < self.offset {
@@ -639,21 +650,14 @@ impl Grid {
         self.rows = rows;
         self.offset = self.offset.min(self.history_size());
 
+        // It cannot follow its line into the history.
+        self.cursor.point.line = self.cursor.point.line.max(Line(0));
         let last = self.last_column();
         if reflow && self.cursor.point.column.0 == columns && !self[Point::new(self.cursor.point.line, last)].flags.contains(Flags::WRAPLINE) {
             self.cursor.input_needs_wrap = true;
         }
         self.cursor.point.column = self.cursor.point.column.min(last);
         self.saved.point.column = self.saved.point.column.min(last);
-    }
-
-    /// `n` cells back from a point, but not above the screen.
-    fn back(&self, point: Point, n: usize) -> Point {
-        let at = point.line.0 as i64 * self.columns as i64 + point.column.0 as i64 - n as i64;
-        match usize::try_from(at) {
-            Ok(at) => Point::new(Line((at / self.columns) as i32), Column(at % self.columns)),
-            Err(_) => Point::default(),
-        }
     }
 }
 
