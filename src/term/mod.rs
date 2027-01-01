@@ -749,6 +749,7 @@ impl Term {
         self.cursor_style = None;
         self.title = None;
         self.titles.clear();
+        self.colors.fill(None);
         self.selection = None;
         self.reset_tabs();
     }

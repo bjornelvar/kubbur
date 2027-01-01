@@ -82,6 +82,12 @@ fn a_reset_forgets_everything() {
 }
 
 #[test]
+fn a_reset_takes_back_the_colours() {
+    let screen = Screen::new(10, 1, "\x1b]4;1;#fff\x07\x1b]10;#fff;#fff;#fff\x07\x1bc");
+    assert!(screen.term.colors.iter().all(Option::is_none));
+}
+
+#[test]
 fn a_132_column_switch_clears_and_forgets_the_region() {
     for input in ["\x1b[?3h", "\x1b[?3l"] {
         let screen = Screen::new(10, 3, &format!("a\r\nb\r\nc\x1b[2;3r\x1b[3;3H{input}\x1b[3;1Hx\ny"));
