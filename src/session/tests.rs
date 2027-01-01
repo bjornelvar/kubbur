@@ -8,6 +8,7 @@ use crate::blocks::{block_at, copy_text, neighbour, output_text, range};
 use crate::term::grid::{Cell, Scroll};
 use crate::term::select::{Selection, SelectionType, Side};
 
+mod shells;
 mod stream;
 
 const SIZE: Size = Size { columns: 60, rows: 12 };

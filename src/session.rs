@@ -581,7 +581,7 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'))
 }
 
-/// The file without comment-only and blank lines, and without what sits between
+/// The file without comment-only and blank lines, without indentation, and without what sits between
 /// `# [local]` and `# [end]`. None of the files has a here-document or a string
 /// spanning lines, which this would harm.
 fn minimal(text: &str) -> String {
@@ -592,8 +592,8 @@ fn minimal(text: &str) -> String {
             "# [local]" => skipping = true,
             "# [end]" => skipping = false,
             l if skipping || l.is_empty() || l.starts_with('#') => {},
-            _ => {
-                out.push_str(line);
+            l => {
+                out.push_str(l);
                 out.push('\n');
             },
         }
