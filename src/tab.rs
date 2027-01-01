@@ -1463,7 +1463,8 @@ pub fn format_duration(d: Duration) -> String {
     let s = d.as_secs();
     match s {
         0 => format!("{}ms", d.as_millis()),
-        1..60 => format!("{:.1}s", d.as_secs_f32()),
+        // Cut off, not rounded: 59.96 would be "60.0s".
+        1..60 => format!("{s}.{}s", d.subsec_millis() / 100),
         60..3600 => format!("{}m {:02}s", s / 60, s % 60),
         _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
     }
@@ -1655,5 +1656,151 @@ mod tests {
         assert_eq!(indexed(theme, 231), [255, 255, 255]);
         assert_eq!(indexed(theme, 208), [255, 135, 0]);
         assert_eq!(indexed(theme, 255), [238, 238, 238]);
+    }
+
+    /// A state after these, in which `~` stands for a prompt of ours and `>` for one at the far end.
+    fn state(parts: &[&str]) -> State {
+        let part = |part: &&str| match part.split_once(' ') {
+            None if *part == "~" => "\x1b]133;A;kubbur=local\x07% \x1b]133;B\x07".to_string(),
+            None if *part == ">" => "\x1b]133;A;kubbur=Linux/bash\x07$ \x1b]133;B\x07".to_string(),
+            Some(("run", command)) => format!("\r\n\x1b]133;C;cmdline_url={command}\x07"),
+            Some(("done", who)) => format!("\x1b]133;D;0{who}\x07"),
+            Some(("cd", dir)) => format!("\x1b]7;file://{dir}\x07"),
+            _ => part.to_string(),
+        };
+        State::of(Size { columns: 40, rows: 10 }, 100, parts.iter().map(part).collect::<String>().as_bytes())
+    }
+
+    /// What happened, a title given in the launch config and one set by the program, and the two it makes.
+    type Titled<'a> = (&'a [&'a str], Option<&'a str>, Option<&'a str>, &'a str, &'a str);
+
+    #[test]
+    fn titles() {
+        let home = config::home().display().to_string();
+        let (docs, in_home) = (format!("cd {home}/my/docs"), format!("cd {home}"));
+        let cases: [Titled; 18] = [
+            // Before there is anything to say.
+            (&[], None, None, "Kubbur", "Kubbur"),
+            (&[], None, Some("vim"), "vim", "vim"),
+            (&[], Some("api"), None, "api", "api"),
+            // At the prompt: where you are. What a program left behind as its title is old.
+            (&["cd /", "~"], None, None, "📁 kubbur - /", "📁 /"),
+            (&["cd /usr/lib", "~"], None, None, "📁 kubbur - /usr/lib", "📁 lib"),
+            (&["cd /usr/lib", "~"], None, Some("old"), "📁 kubbur - /usr/lib", "📁 lib"),
+            (&[&docs, "~"], None, None, "📁 kubbur - ~/my/docs", "📁 docs"),
+            (&[&in_home, "~"], None, None, "📁 kubbur - ~", "📁 ~"),
+            (&["cd /x", "~"], Some("api"), Some("old"), "api", "api"),
+            // While something runs: that, or what it says of itself.
+            (&["cd /x", "~", "run git push --secret"], None, None, "🌿 git push - /x", "🌿 git push"),
+            (&["cd /x", "~", "run sudo make"], None, None, "🔨 make - /x", "🔨 make"),
+            (&["~", "run make"], None, None, "🔨 make", "🔨 make"),
+            (&["cd /x", "~", "run vim a.txt"], None, Some("a - VIM"), "a - VIM", "a - VIM"),
+            (&["cd /x", "~", "run vim a.txt"], None, Some("  "), "📝 vim - /x", "📝 vim"),
+            (&["cd /x", "~", "run vim a.txt"], Some("api"), Some("a - VIM"), "📝 api", "📝 api"),
+            // On another machine: the session.
+            (&["cd /x", "~", "run ssh pi", ">"], None, None, "🌐 ssh pi", "🌐 ssh pi"),
+            (&["cd /x", "~", "run ssh pi", ">", "run make"], None, None, "🔨 make - ssh pi", "🔨 make"),
+            (&["cd /x", "~", "run ssh pi", ">", "done ;kubbur=local", "~"], None, None, "📁 kubbur - /x", "📁 x"),
+        ];
+        for (parts, fixed, program, whole, short) in cases {
+            assert_eq!(title(&state(parts), fixed, program), (whole.into(), short.into()), "{parts:?} {fixed:?} {program:?}");
+        }
+    }
+
+    #[test]
+    fn the_place_is_the_last_machine_and_the_folder_here() {
+        let of = |parts: &[&str]| {
+            let (host, dir) = place(&state(parts));
+            (host.unwrap_or_default(), dir.unwrap_or_default().display().to_string())
+        };
+        let at = |host: &str, dir: &str| (host.to_string(), dir.to_string());
+        assert_eq!(of(&[]), at("", ""));
+        assert_eq!(of(&["cd /x", "~"]), at("", "/x"));
+        assert_eq!(of(&["cd /x", "~", "run make"]), at("", "/x"));
+        assert_eq!(of(&["cd /x", "~", "run ssh me@pi"]), at("pi", "/x"));
+        assert_eq!(of(&["cd /x", "~", "run ssh pi", ">"]), at("pi", "/x"));
+        assert_eq!(of(&["cd /x", "~", "run ssh pi", ">", "run make"]), at("pi", "/x"));
+        assert_eq!(of(&["cd /x", "~", "run ssh pi", ">", "run ssh nas"]), at("nas", "/x"));
+        assert_eq!(of(&["cd /x", "~", "run ssh pi", ">", "done ;kubbur=local", "~"]), at("", "/x"));
+    }
+
+    #[test]
+    fn what_is_written_next_to_a_prompt() {
+        let note = |exit, ms: Option<u64>, selected| annotation(&Block { id: 0, command: None, started: None, duration: ms.map(Duration::from_millis), exit }, selected);
+        assert_eq!(note(Some(0), None, true), None);
+        assert_eq!(note(Some(0), Some(999), false), None);
+        assert_eq!(note(None, Some(999), true).as_deref(), Some("999ms"));
+        assert_eq!(note(Some(0), Some(1000), false).as_deref(), Some("1.0s"));
+        assert_eq!(note(Some(1), Some(5), false).as_deref(), Some("exit 1"));
+        assert_eq!(note(Some(130), Some(61_000), false).as_deref(), Some("exit 130  1m 01s"));
+    }
+
+    #[test]
+    fn durations_change_their_form_at_the_minute_and_the_hour() {
+        let f = |ms| format_duration(Duration::from_millis(ms));
+        assert_eq!([f(0), f(999), f(1000), f(59_999), f(60_000)], ["0ms", "999ms", "1.0s", "59.9s", "1m 00s"]);
+        assert_eq!([f(3_599_999), f(3_600_000), f(360_000_000)], ["59m 59s", "1h 00m", "100h 00m"]);
+    }
+
+    #[test]
+    fn names_of_programs() {
+        let name = |command: Option<&str>| program_name(&Block { id: 0, command: command.map(String::from), started: None, duration: None, exit: None });
+        for (command, program) in [("vim x", "vim"), ("/usr/bin/top -d 1", "top"), ("A=1 B=2 make", "make"), ("A=1", "command"), ("", "command")] {
+            assert_eq!(name(Some(command)), program);
+        }
+        assert_eq!(name(None), "command");
+    }
+
+    #[test]
+    fn text_that_does_not_fit() {
+        assert_eq!(wrap("abcde", 2), ["ab", "cd", "e"]);
+        assert_eq!(wrap("þæö", 0), ["þ", "æ", "ö"]);
+        assert!(wrap("", 5).is_empty());
+        assert_eq!([tail("þæö", 2), tail("þæö", 9), tail("þæö", 0)], ["æö", "þæö", ""]);
+    }
+
+    #[test]
+    fn colours_between_two() {
+        let (a, b) = ([0, 100, 255], [255, 0, 255]);
+        assert_eq!([mix(a, b, 0.0), mix(a, b, 1.0), mix(a, b, 0.5)], [a, b, [128, 50, 255]]);
+        let theme = &config::THEMES[0].1;
+        assert_eq!([indexed(theme, 9), indexed(theme, 232), indexed(theme, 17), indexed(theme, 9999)], [theme.ansi[9], [8; 3], [0, 0, 95], theme.foreground]);
+    }
+
+    #[test]
+    fn links_end_where_they_do_in_a_sentence() {
+        for (text, url) in [
+            ("https://a.is", "https://a.is"), ("https://a.is/", "https://a.is/"), ("\"https://a.is/b\"", "https://a.is/b"), ("<https://a.is>", "https://a.is"),
+            ("https://a.is/x?a=1&b=2#c", "https://a.is/x?a=1&b=2#c"), ("https://a.is!?.", "https://a.is"), ("[x](https://a.is)", "https://a.is"), ("(see https://a.is/(b))", "https://a.is/(b)"),
+            ("url=https://a.is,", "https://a.is"), ("https://þ.is/æ", "https://þ.is/æ"), ("https://a.is:8080/x:", "https://a.is:8080/x"), ("`https://a.is`", "https://a.is"),
+        ] {
+            let chars: Vec<char> = text.chars().collect();
+            let found: Vec<Option<String>> = (0..chars.len()).map(|at| url_at(&chars, at)).collect();
+            assert!(found.iter().flatten().all(|found| found == url), "{text}: {found:?}");
+            // On each of its characters and nowhere else.
+            let at: String = chars.iter().zip(&found).filter(|(_, found)| found.is_some()).map(|(c, _)| *c).collect();
+            assert_eq!(at, url, "{text}");
+        }
+        for text in ["http", "https:/a.is", "a.is", "mailto:a@b.is", ""] {
+            let chars: Vec<char> = text.chars().collect();
+            assert!((0..=chars.len()).all(|at| url_at(&chars, at).is_none()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_match_is_brought_into_view() {
+        let lines: String = (0..200).map(|n| format!("line {n}.\r\n")).collect();
+        let mut state = State::of(Size { columns: 20, rows: 10 }, 1000, lines.as_bytes());
+        for n in [0, 1, 5, 100, 188, 189, 190, 198, 199, 50, 0] {
+            let mut search = Search::new(None);
+            search.query = format!("line {n}.");
+            search.scan(&state.term, 1, false);
+            reveal(&mut state.term, &search, 2);
+            let grid = state.term.grid();
+            let row = search.current(grid.history_size()).unwrap().start.line.0 + grid.display_offset() as i32;
+            // Below the command pinned to the top and above the search, unless there is nothing more to scroll.
+            let end = grid.display_offset() == 0 || grid.display_offset() == grid.history_size();
+            assert!((1..=7).contains(&row) || end && (0..10).contains(&row), "line {n} is on row {row}");
+        }
     }
 }

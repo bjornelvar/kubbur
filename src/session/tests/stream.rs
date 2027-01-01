@@ -20,10 +20,7 @@ fn started(command: &str) -> String {
 }
 
 fn state_of(size: Size, history: usize, input: &str) -> State {
-    let listener = Listener::new(std::sync::mpsc::channel().0, Arc::new(|_| {}));
-    let mut state = State::new(size, history, listener, Vec::new());
-    state.advance(input.as_bytes());
-    state
+    State::of(size, history, input.as_bytes())
 }
 
 fn state(input: &str) -> State {

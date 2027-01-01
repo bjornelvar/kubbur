@@ -152,6 +152,14 @@ impl State {
         }
     }
 
+    /// What bytes from a shell make of it, with nobody listening.
+    #[cfg(test)]
+    pub(crate) fn of(size: Size, history: usize, bytes: &[u8]) -> Self {
+        let mut state = Self::new(size, history, Listener::new(channel().0, Arc::new(|_| {})), Vec::new());
+        state.advance(bytes);
+        state
+    }
+
     pub fn resize(&mut self, size: Size) {
         self.changes += 1;
         self.term.resize(size);
