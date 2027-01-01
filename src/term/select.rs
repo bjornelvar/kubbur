@@ -63,10 +63,11 @@ impl Selection {
         let (mut start, mut end) = self.ordered();
         let inside = |line: Line| (line.0 >= top || top == 0) && line.0 < bottom;
         if inside(start.0.line) {
-            start.0.line = (start.0.line - n).min(last_line);
+            start.0.line -= n;
             if start.0.line.0 >= bottom && end.0.line.0 < bottom {
                 return None;
             }
+            start.0.line = start.0.line.min(last_line);
             if start.0.line.0 < top && top != 0 {
                 start = (Point::new(Line(top), Column(0)), Side::Left);
             }

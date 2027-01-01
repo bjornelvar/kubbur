@@ -5,6 +5,8 @@ use super::parser::Processor;
 use super::select::Side;
 use super::*;
 
+mod selecting;
+
 struct Screen {
     term: Term,
     parser: Processor,
@@ -30,6 +32,20 @@ impl Screen {
     fn rows(&self) -> Vec<String> {
         let row = |l| self.term.grid()[Line(l)].cells().iter().map(|cell| cell.c).collect::<String>().trim_end().to_string();
         (self.term.topmost_line().0..=self.term.bottommost_line().0).map(row).collect()
+    }
+
+    /// Those of them that are on the screen.
+    fn shown(&self) -> Vec<String> {
+        self.rows().split_off(self.term.grid().history_size())
+    }
+
+    fn cell(&self, line: i32, column: usize) -> &Cell {
+        &self.term.grid()[Line(line)][Column(column)]
+    }
+
+    /// All there is as it would be copied.
+    fn text(&self) -> String {
+        self.term.text(Point::new(self.term.topmost_line(), Column(0)), Point::new(self.term.bottommost_line(), self.term.last_column()))
     }
 
     fn cursor(&self) -> (i32, usize) {
