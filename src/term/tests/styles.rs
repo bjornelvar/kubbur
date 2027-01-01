@@ -112,3 +112,9 @@ fn cells_without_extras_have_none_allocated() {
     let extra: Vec<bool> = (0..5).map(|c| screen.cell(0, c).extra.is_some()).collect();
     assert_eq!(extra, [true, false, true, false, false]);
 }
+
+#[test]
+fn so_many_numbers_and_no_more() {
+    let flags = |numbers: usize| Screen::new(5, 1, &format!("\x1b[{}1mx", "0;".repeat(numbers - 1))).cell(0, 0).flags;
+    assert_eq!((flags(32), flags(33), flags(500)), (Flags::BOLD, Flags::empty(), Flags::empty()));
+}

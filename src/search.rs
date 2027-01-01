@@ -304,6 +304,28 @@ mod tests {
     }
 
     #[test]
+    fn what_is_in_view_is_marked_also_before_the_next_scan() {
+        let mut t = term(20, 3, "");
+        let mut p = Processor::new();
+        p.advance(&mut t, (0..30).map(|i| format!("{i}x\r\n")).collect::<String>().as_bytes());
+        let mut s = Search::new(None);
+        s.query = "x".into();
+        s.scan(&t, 0, false);
+        for more in 0..6 {
+            let history = t.grid().history_size();
+            for first in [0, -2, -9] {
+                let seen = s.visible(history, Line(first), Line(first + 2));
+                // All of those that the scan knew of, which are not in the lines that came since.
+                let expected: Vec<_> = (first..first + 3).filter(|l| t.grid()[Line(*l)].cells().iter().any(|cell| cell.c == 'x')).collect();
+                let got: Vec<_> = seen.iter().map(|(m, _)| m.start.line.0).collect();
+                assert_eq!(got, expected, "after {more}, from {first}");
+                assert!(seen.iter().all(|(m, _)| t.grid()[m.start].c == 'x'));
+            }
+            p.advance(&mut t, b"new\r\n");
+        }
+    }
+
+    #[test]
     fn finds_what_a_plain_search_of_the_text_does() {
         const PARTS: &[&str] = &["a", "b", "ab", "A", " ", "þ", "Þ", "日", "日本", ".", "aab", "\r\n", "\r\n"];
         for seed in 1..=seeds(1000) {

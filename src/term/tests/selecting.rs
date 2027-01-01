@@ -139,3 +139,13 @@ fn which_cells_are_shown_as_selected() {
     let marked: String = (0..3).flat_map(|line| (0..5).map(move |column| point((line, column)))).filter(|p| range.contains(*p)).map(|p| screen.term.grid()[p].c).collect();
     assert_eq!(marked, "defghijkl");
 }
+
+#[test]
+fn what_scrolls_out_at_the_bottom_of_a_region_is_no_longer_selected() {
+    let mut screen = Screen::new(5, 6, "1\r\n2\r\n3\r\n4\r\n5\r\n6\x1b[2;4r");
+    assert_eq!(screen.select(SelectionType::Simple, (2, 0), (3, 0)).as_deref(), Some("3\n4"));
+    // Down by one: the 4 is gone, and the 5 below the region was never part of it.
+    screen.print("\x1b[T");
+    assert_eq!(screen.rows(), ["1", "", "2", "3", "5", "6"]);
+    assert_eq!(screen.term.selected_text().as_deref().map(str::trim_end), Some("3"));
+}

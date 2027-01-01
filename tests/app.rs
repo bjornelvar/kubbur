@@ -35,6 +35,8 @@ struct App {
     app: Option<Child>,
     opened: Instant,
     asked: Cell<usize>,
+    /// What the clock on the wall goes by.
+    zone: &'static str,
 }
 
 fn wait<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
@@ -68,7 +70,7 @@ impl App {
         for dir in [".config/kubbur/launch", ".local/share/kubbur", "bin", ".ssh"] {
             std::fs::create_dir_all(home.join(dir)).unwrap();
         }
-        let mut app = Self { home, display: String::new(), servers: Vec::new(), app: None, opened: Instant::now(), asked: Cell::new(0) };
+        let mut app = Self { home, display: String::new(), servers: Vec::new(), app: None, opened: Instant::now(), asked: Cell::new(0), zone: "UTC" };
         app.write(".zshrc", "PS1='%% '; path=(~/bin $path); : > ~/ready.$$; unsetopt beep\n");
         app.write(".config/kubbur/config.toml", CONFIG);
 
@@ -126,7 +128,7 @@ impl App {
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
         let path = format!("{}/bin:{}", self.home.display(), std::env::var("PATH").unwrap());
-        command.env("DISPLAY", &self.display).env("HOME", &self.home).env("SHELL", "/bin/zsh").env("PATH", path).current_dir(&self.home);
+        command.env("DISPLAY", &self.display).env("HOME", &self.home).env("SHELL", "/bin/zsh").env("PATH", path).env("TZ", self.zone).current_dir(&self.home);
         for name in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "ZDOTDIR", "KUBBUR_ZDOTDIR"] {
             command.env_remove(name);
         }
@@ -685,6 +687,45 @@ fn a_link_is_shown_for_as_long_as_cmd_is_held() {
     assert!(shown());
     app.xdotool(&["keyup", "super"]);
     assert!(!shown(), "after Cmd was let go");
+}
+
+#[test]
+fn a_long_link_is_cut_off_where_the_text_ends() {
+    let app = App::start("long");
+    app.run("clear; printf 'https://a.is/%0200d\\n' 0");
+    app.point(3, 0);
+    app.xdotool(&["keydown", "super"]);
+    pause(200);
+    let picture = app.picture();
+    app.xdotool(&["keyup", "super"]);
+    assert!(!picture.full(COLUMNS - 1, ROWS - 1, GROUND));
+    // Nothing is in the margin but the bar itself.
+    for y in picture.height - 40..picture.height - 1 {
+        for x in picture.width - PADDING + 1..picture.width - 1 {
+            assert_eq!(picture.at(x, y), picture.at(picture.width - PADDING / 2, y), "{x}, {y}");
+        }
+    }
+}
+
+#[test]
+fn the_word_is_that_of_the_day_where_you_are() {
+    let words = include_str!("../src/words.txt");
+    let word = |ahead: i64| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let day = (now + ahead * 3600) / 86_400;
+        words.lines().nth(day as usize % words.lines().count()).unwrap().split('\t').next().unwrap()
+    };
+    // So far apart that it is never the same day in both. The sign is the other way round in TZ.
+    for (name, zone, ahead) in [("east", "XXX-14", 14), ("west", "XXX12", -12)] {
+        let mut app = App::prepare(name);
+        app.zone = zone;
+        app.write(".config/kubbur/config.toml", &CONFIG.replace("word_of_the_day = false", "word_of_the_day = true"));
+        let before = word(ahead);
+        app.open(&[]);
+        let seen = app.seen();
+        // Midnight may have passed.
+        assert!([before, word(ahead)].iter().any(|word| seen.starts_with(&format!("{word} · "))), "{zone}: {seen}");
+    }
 }
 
 // --- search, ask and launch ------------------------------------------------------
