@@ -670,6 +670,23 @@ fn links_and_the_config_are_opened() {
     assert_eq!(app.read(".config/kubbur/config.toml"), include_str!("../examples/config.toml"));
 }
 
+#[test]
+fn a_link_is_shown_for_as_long_as_cmd_is_held() {
+    let app = App::start("hover");
+    app.run("clear; echo https://a.is/x; echo");
+    app.point(3, 0);
+    // It is in a bar at the bottom.
+    let shown = || {
+        pause(200);
+        !app.picture().full(COLUMNS - 1, ROWS - 1, GROUND)
+    };
+    assert!(!shown());
+    app.xdotool(&["keydown", "super"]);
+    assert!(shown());
+    app.xdotool(&["keyup", "super"]);
+    assert!(!shown(), "after Cmd was let go");
+}
+
 // --- search, ask and launch ------------------------------------------------------
 
 #[test]

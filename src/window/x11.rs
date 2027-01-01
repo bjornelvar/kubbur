@@ -65,6 +65,7 @@ unsafe extern "C" {
     fn XDestroyIC(ic: *mut c_void);
     fn XSetICFocus(ic: *mut c_void);
     fn Xutf8LookupString(ic: *mut c_void, event: *mut Raw, buffer: *mut u8, size: c_int, symbol: *mut c_ulong, status: *mut c_int) -> c_int;
+    fn XLookupKeysym(event: *mut Raw, index: c_int) -> c_ulong;
     fn XCreateFontCursor(display: *mut c_void, shape: c_uint) -> Xid;
     fn XDefineCursor(display: *mut c_void, window: Xid, cursor: Xid) -> c_int;
     fn XCreateImage(
@@ -308,6 +309,11 @@ fn mods(held: c_int) -> Mods {
 /// The keysym of a key, and what it types.
 fn lookup(state: &State, event: &mut Raw) -> (c_ulong, String) {
     let (mut symbol, mut buffer, mut status) = (0, [0u8; 256], 0);
+    if event.int(0) == KEY_RELEASE {
+        // The input method only knows of those that are pressed.
+        // SAFETY: a key event.
+        return (unsafe { XLookupKeysym(event, 0) }, String::new());
+    }
     if state.ic.is_null() {
         return (0, String::new());
     }
