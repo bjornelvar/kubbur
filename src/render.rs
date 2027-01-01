@@ -352,4 +352,61 @@ mod tests {
             assert!(image(&mut fonts, c, text, size).is_none(), "{c:?}");
         }
     }
+
+    fn metrics(width: f32, height: f32) -> Metrics {
+        let font = fonts().load("JetBrains Mono", Face::default(), 26.0).unwrap();
+        Metrics { size: 26.0, fonts: [font; 4], cell_width: width, cell_height: height, descent: -5.0, underline: -3.0, strikeout: 8.0, stroke: 1.0 }
+    }
+
+    /// How dark each pixel of a cell gets, and whether all of it is inside the cell.
+    fn pixels(m: &Metrics, characters: &str) -> Vec<u32> {
+        let (w, h) = (m.cell_width as usize, m.cell_height as usize);
+        let mut all = vec![0; w * h];
+        for c in characters.chars() {
+            let mut frame = Frame::default();
+            assert!(block_element(&mut frame, m, 100.0, 200.0, c, [1, 2, 3], 1.0), "{c}");
+            for quad in &frame.quads {
+                let [x, y] = [quad.pos[0] - 100.0, quad.pos[1] - 200.0];
+                assert!(x >= 0.0 && y >= 0.0 && x + quad.size[0] <= m.cell_width && y + quad.size[1] <= m.cell_height, "{c} leaves its cell");
+                for row in y as usize..(y + quad.size[1]) as usize {
+                    for column in x as usize..(x + quad.size[0]) as usize {
+                        all[row * w + column] += quad.color[3] as u32;
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn blocks_fit_together_without_seams_at_any_size() {
+        for (width, height) in [(8.0, 16.0), (7.0, 15.0), (9.0, 19.0), (13.0, 27.0), (16.0, 33.0), (1.0, 1.0), (3.0, 5.0)] {
+            let m = metrics(width, height);
+            // Each of these covers the cell once.
+            for pair in ["█", "▀▄", "▌▐", "▖▜", "▗▛", "▘▟", "▝▙", "▚▞", "▘▝▖▗"] {
+                assert!(pixels(&m, pair).iter().all(|dark| *dark == 255), "{pair} at {width} by {height}");
+            }
+            // Each step is as much as the one before or more, up to all of it.
+            for steps in ["▁▂▃▄▅▆▇█", "▏▎▍▌▋▊▉█"] {
+                let covered: Vec<usize> = steps.chars().map(|c| pixels(&m, &c.to_string()).iter().filter(|dark| **dark > 0).count()).collect();
+                assert!(covered.is_sorted() && covered[7] == (width * height) as usize, "{steps} at {width} by {height}: {covered:?}");
+            }
+            let shades: Vec<u32> = "░▒▓█".chars().map(|c| pixels(&m, &c.to_string())[0]).collect();
+            assert_eq!(shades, [63, 127, 191, 255]);
+        }
+        // The two thin ones are at the edges that the others do not reach.
+        let m = metrics(8.0, 16.0);
+        assert_eq!(pixels(&m, "▔").iter().rposition(|dark| *dark > 0), Some(15));
+        assert!(pixels(&m, "▕").iter().enumerate().all(|(i, dark)| (*dark > 0) == (i % 8 == 7)));
+    }
+
+    #[test]
+    fn all_other_characters_are_left_to_the_font() {
+        let m = metrics(8.0, 16.0);
+        for c in ('\u{2500}'..='\u{25ff}').chain("aþ日 \u{0}".chars()) {
+            let mut frame = Frame::default();
+            let drawn = block_element(&mut frame, &m, 0.0, 0.0, c, [0; 3], 1.0);
+            assert_eq!((drawn, !frame.quads.is_empty()), (('\u{2580}'..='\u{259f}').contains(&c), drawn), "{c:?}");
+        }
+    }
 }

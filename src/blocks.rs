@@ -342,4 +342,23 @@ mod tests {
         assert_eq!(without_icons("\u{e5fb} .git   \u{f08de} src\n\u{f02a2} .gitignore"), ".git   src\n.gitignore");
         assert_eq!(without_icons("\u{e0a0}main  þú 日本 🎉 ─ é"), "main  þú 日本 🎉 ─ é");
     }
+
+    #[test]
+    fn what_is_copied_of_a_block() {
+        let term = Term::new(crate::term::Size { columns: 20, rows: 5 }, 10, String::new());
+        let block = |command: Option<&str>| Block { id: 0, command: command.map(String::from), started: None, duration: None, exit: None };
+        // Its rows are gone from the history: the command is still known.
+        assert_eq!(copy_text(&term, &block(Some("ls \u{e0a0} x"))).as_deref(), Some("ls \u{e0a0} x"));
+        assert_eq!(copy_text(&term, &block(None)), None);
+        assert_eq!(copy_text(&term, &block(Some(""))), None);
+    }
+
+    #[test]
+    fn a_block_has_failed_only_with_a_code() {
+        let block = |started, duration, exit| Block { id: 0, command: None, started, duration, exit };
+        let now = Some(Instant::now());
+        assert!(!block(None, None, None).is_running() && block(now, None, None).is_running());
+        assert!(!block(now, Some(Duration::ZERO), Some(1)).is_running());
+        assert_eq!([None, Some(0), Some(1), Some(-1)].map(|exit| block(None, None, exit).failed()), [false, false, true, true]);
+    }
 }

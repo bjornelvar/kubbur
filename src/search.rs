@@ -183,6 +183,7 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::fuzz::{Rng, seeds};
     use crate::term::parser::Processor;
     use crate::term::{SEPARATORS, Size};
 
@@ -300,5 +301,81 @@ mod tests {
         assert_eq!(s.current(t.grid().history_size()), Some(moved));
         let visible = s.visible(t.grid().history_size(), Line(0), Line(2));
         assert_eq!(visible.len(), 1);
+    }
+
+    #[test]
+    fn finds_what_a_plain_search_of_the_text_does() {
+        const PARTS: &[&str] = &["a", "b", "ab", "A", " ", "þ", "Þ", "日", "日本", ".", "aab", "\r\n", "\r\n"];
+        for seed in 1..=seeds(1000) {
+            let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let input: String = (0..rng.below(80)).map(|_| *rng.pick(PARTS)).collect();
+            let mut t = term(4 + rng.below(20), 3 + rng.below(6), &input);
+            t.resize(Size { columns: 4 + rng.below(20), rows: 3 + rng.below(6) });
+            let query: String = (0..1 + rng.below(3)).map(|_| *rng.pick(&["a", "b", "ab", "A", "þ", "Þ", "日", " a", "."])).collect();
+            let exact = query.chars().any(char::is_uppercase);
+            let fold = |text: &str| if exact { text.to_string() } else { text.to_lowercase() };
+            let whole = t.text(Point::new(t.topmost_line(), Column(0)), Point::new(t.bottommost_line(), t.last_column()));
+            let found = find(&t, &query, t.topmost_line()..=t.bottommost_line());
+            assert_eq!(found.len(), fold(&whole).matches(&query).count(), "seed {seed}: {query:?} in {whole:?}");
+            for m in &found {
+                // One that ends with its row is copied with the line feed.
+                assert_eq!(fold(t.text(m.start, m.end).trim_end_matches('\n')), query, "seed {seed}: {m:?}");
+            }
+            assert!(found.windows(2).all(|pair| pair[0].end < pair[1].start), "seed {seed}");
+
+            // And those on some of the lines are the ones drawn there.
+            let mut search = Search { query, ..Search::new(None) };
+            search.scan(&t, 1, false);
+            let first = Line(t.topmost_line().0 + rng.below(t.screen_lines()) as i32);
+            let last = first + rng.below(5) as i32;
+            let seen: Vec<_> = search.visible(t.grid().history_size(), first, last).into_iter().map(|(m, _)| m).collect();
+            let want: Vec<_> = found.iter().filter(|m| m.end.line >= first && m.start.line <= last).copied().collect();
+            assert_eq!(seen, want, "seed {seed}: {first:?} to {last:?}");
+        }
+    }
+
+    #[test]
+    fn stepping_goes_round_in_both_directions() {
+        let t = term(20, 5, "x x x\r\nx");
+        let mut search = Search { query: "x".into(), ..Search::new(None) };
+        search.scan(&t, 1, false);
+        let round = |search: &mut Search, older| (0..4).map(|_| { search.step(&t, 1, older); search.label() }).collect::<Vec<_>>();
+        assert_eq!(round(&mut search, true), ["2 of 4", "3 of 4", "4 of 4", "1 of 4"]);
+        assert_eq!(round(&mut search, false), ["4 of 4", "3 of 4", "2 of 4", "1 of 4"]);
+        // With nothing to step to.
+        let mut none = Search { query: "q".into(), ..Search::new(None) };
+        none.step(&t, 1, true);
+        assert!(none.is_empty() && none.current(0).is_none() && none.visible(0, Line(0), Line(4)).is_empty());
+        assert_eq!(Search::new(None).label(), "");
+    }
+
+    #[test]
+    fn stays_with_a_match_while_others_come_and_go() {
+        let (mut t, mut p) = (term(20, 3, "x1\r\nx2\r\nx3"), Processor::new());
+        let mut search = Search { query: "x".into(), ..Search::new(None) };
+        search.scan(&t, 1, false);
+        search.step(&t, 1, true);
+        let at = |search: &Search, t: &Term| search.current(t.grid().history_size()).map(|m| t.grid()[Line(m.start.line.0)][Column(1)].c);
+        assert_eq!(at(&search, &t), Some('2'));
+        p.advance(&mut t, b"\r\nx4\r\nx5");
+        search.step(&t, 2, true);
+        assert_eq!(at(&search, &t), Some('1'));
+        // The one it was on is gone: the nearest.
+        t.clear_history();
+        search.scan(&t, 3, true);
+        assert_eq!((at(&search, &t), search.label().as_str()), (Some('3'), "3 of 3"));
+    }
+
+    #[test]
+    fn only_inside_the_block_it_was_opened_for() {
+        let mut state = crate::session::State::of(Size { columns: 20, rows: 12 }, 100, b"");
+        for word in ["one", "two"] {
+            state.advance(format!("\x1b]133;A;kubbur=local\x07% \x1b]133;B\x07echo {word}\r\n\x1b]133;C;cmdline_url=x\x07{word}\r\n\x1b]133;D;0;kubbur=local\x07").as_bytes());
+        }
+        for (block, query, count) in [(Some(0), "o", 3), (Some(1), "o", 3), (None, "o", 6), (Some(1), "one", 0), (Some(9), "o", 0)] {
+            let mut search = Search { query: query.into(), ..Search::new(block) };
+            search.scan(&state.term, 1, false);
+            assert_eq!(search.matches.len(), count, "{query} in {block:?}");
+        }
     }
 }

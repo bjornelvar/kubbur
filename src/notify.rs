@@ -122,4 +122,44 @@ mod tests {
         assert_eq!(threshold(&config), None);
         assert_eq!(threshold(&Config::default()), Some(TEN));
     }
+
+    #[test]
+    fn what_a_command_is_called() {
+        for (command, name) in [
+            ("git push", "git push"),
+            ("git push origin main", "git push"),
+            ("git -C /secret push", "git"),
+            ("git Push", "git"),
+            ("npm run-script build", "npm run-script"),
+            ("npm run:secret", "npm"),
+            ("docker compose up", "docker compose"),
+            ("make a-very-long-target-name-indeed", "make"),
+            ("make", "make"),
+            ("A=1 B=2 make all", "make all"),
+            ("./run.sh now", "run.sh now"),
+            ("ssh pi2", "ssh"),
+            ("echo þ", "echo"),
+            ("   ", "Command"),
+        ] {
+            assert_eq!(subject(command), name, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn the_icon_is_that_of_the_program() {
+        for (command, sign) in [
+            ("ssh pi", "🌐"), ("cargo test", "🦀"), ("/usr/bin/python3 x.py", "🐍"), ("npm i", "📦"), ("git log", "🌿"), ("nvim x", "📝"),
+            ("time make", "🔨"), ("sudo caffeinate brew update", "🍺"), ("claude", "🤖"), ("echo git", "⏳"), ("gitk", "⏳"), ("A=1", "⏳"),
+        ] {
+            assert_eq!(icon(command), sign, "{command}");
+        }
+    }
+
+    #[test]
+    fn the_time_it_has_to_take_is_exact() {
+        let mut just = block("make", Some(10), Some(0));
+        assert!(describe(&just, TEN).is_some());
+        just.duration = just.duration.map(|d| d - Duration::from_nanos(1));
+        assert!(describe(&just, TEN).is_none());
+    }
 }

@@ -41,6 +41,7 @@ pub fn decode(text: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::fuzz::{Rng, seeds};
 
     #[test]
     fn there_and_back() {
@@ -57,6 +58,22 @@ mod tests {
     fn not_base64() {
         for text in ["Z", "Zm9vZ", "Zm 9", "Zm9v====", "Zg=a", "?"] {
             assert_eq!(decode(text.as_bytes()), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn any_bytes_come_back_and_any_text_is_taken_or_refused() {
+        for seed in 1..=seeds(500) {
+            let mut rng = Rng(seed);
+            let bytes: Vec<u8> = (0..rng.below(200)).map(|_| rng.next() as u8).collect();
+            let text = encode(&bytes);
+            assert!(text.len() == bytes.len().div_ceil(3) * 4 && text.is_ascii(), "seed {seed}");
+            assert_eq!(decode(text.as_bytes()).as_ref(), Some(&bytes), "seed {seed}");
+            // Whatever is taken says the same when it is written again, but for bits that do not count.
+            let odd: Vec<u8> = (0..rng.below(12)).map(|_| *rng.pick(b"AZaz09+/==- \n")).collect();
+            if let Some(bytes) = decode(&odd) {
+                assert_eq!(decode(encode(&bytes).as_bytes()), Some(bytes), "seed {seed}: {odd:?}");
+            }
         }
     }
 }

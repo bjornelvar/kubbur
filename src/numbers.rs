@@ -173,7 +173,7 @@ fn first_char(bytes: &[u8]) -> Option<(char, usize)> {
 mod tests {
     use super::*;
     use crate::blocks::without_icons;
-    use crate::session::fuzz::Rng;
+    use crate::session::fuzz::{Rng, seeds};
     use crate::term::grid::{Column, Line, Point};
     use crate::term::{SEPARATORS, Size};
 
@@ -235,5 +235,28 @@ mod tests {
             let bytes: Vec<&[u8]> = text.chunks(1).collect();
             assert_eq!(rows(&numbered(columns, 12, &bytes)), rows(&whole), "seed {seed}");
         }
+    }
+
+    #[test]
+    fn a_file_is_copied_as_it_is_from_any_width() {
+        const PARTS: &[&str] = &["word", "a longer piece", "\t", "日本", "e\u{301}", "þ", "1", " x", "-", "{"];
+        for seed in 1..=seeds(400) {
+            let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let count = 1 + rng.below(12);
+            // White space at the end of a line is not kept by the terminal.
+            let lines: Vec<String> = (0..count).map(|_| (0..rng.below(8)).map(|_| *rng.pick(PARTS)).collect::<String>().trim_end().to_string()).collect();
+            let text = lines.join("\r\n");
+            let columns = 5 + rng.below(40);
+            let mut term = numbered(columns, count as u32, &[text.as_bytes()]);
+            let want = text.replace('\r', "").trim_end().to_string();
+            assert_eq!(all(&term), want, "seed {seed}, {columns} columns");
+            term.resize(Size { columns: 5 + rng.below(40), rows: 30 });
+            assert_eq!(all(&term), want, "seed {seed}, resized");
+        }
+    }
+
+    fn all(term: &Term) -> String {
+        let (start, end) = (Point::new(term.topmost_line(), Column(0)), Point::new(term.bottommost_line(), term.last_column()));
+        without_icons(&term.text(start, end)).trim_end().to_string()
     }
 }

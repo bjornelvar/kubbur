@@ -273,4 +273,46 @@ mod tests {
         let out = Command::new("pgrep").args(["-f", "^sleep 4242"]).output().unwrap();
         assert!(out.stdout.is_empty(), "tool still running");
     }
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn a_tool_that_hangs_is_stopped() {
+        let start = Instant::now();
+        let error = run(shell("echo half; sleep 4343"), "", Duration::from_millis(300), &never()).unwrap_err();
+        assert!(error.contains("did not answer") && start.elapsed() < Duration::from_secs(5), "{error}");
+        let left = Command::new("pgrep").args(["-f", "^sleep 4343"]).output().unwrap();
+        assert!(left.stdout.is_empty(), "still running");
+    }
+
+    #[test]
+    fn what_went_wrong_is_the_first_thing_it_said() {
+        for (script, reason) in [
+            ("echo; echo '  no key '; echo more; exit 1", "/bin/sh: no key"),
+            ("echo out; echo err >&2; exit 2", "/bin/sh: err"),
+            ("exit 3", "/bin/sh: failed without a message"),
+            ("kill -9 $$", "/bin/sh: failed without a message"),
+        ] {
+            assert_eq!(run(shell(script), "", TIMEOUT, &never()), Err(reason.into()), "{script}");
+        }
+        assert!(run(Command::new("/nope/tool"), "", TIMEOUT, &never()).unwrap_err().contains("not found"));
+        assert!(ask(&[], "x", None, &never()).unwrap_err().contains("empty"));
+        assert_eq!(ask(&["true".into()], "x", None, &never()), Err("got an empty answer".into()));
+    }
+
+    #[test]
+    fn a_tool_that_does_not_read_or_leaves_something_behind_still_answers() {
+        // More of a question than a pipe holds.
+        let long = "x".repeat(1 << 20);
+        assert_eq!(run(shell("echo fine"), &long, TIMEOUT, &never()).as_deref(), Ok("fine\n"));
+        assert_eq!(run(shell("wc -c"), &long, TIMEOUT, &never()).map(|out| out.trim().to_string()).as_deref(), Ok("1048576"));
+        // Something in the background keeps its output open.
+        let start = Instant::now();
+        assert!(run(shell("sleep 5 & echo fine"), "", TIMEOUT, &never()).is_ok());
+        assert!(start.elapsed() < Duration::from_secs(4));
+    }
 }

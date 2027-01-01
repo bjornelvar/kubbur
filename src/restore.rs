@@ -132,6 +132,7 @@ pub fn parse(text: &str) -> Option<Launch> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::fuzz::{Rng, seeds};
 
     fn tab(title: Option<&str>, dir: Option<&str>) -> LaunchTab {
         LaunchTab { title: title.map(String::from), dir: dir.map(String::from), run: vec![] }
@@ -223,6 +224,34 @@ mod tests {
         drop(first);
         assert!(Saver::at(dir.clone(), true).active());
         assert!(!Saver::at(dir.clone(), false).active());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn any_names_come_back_the_same() {
+        const PARTS: &[&str] = &["a", "/", " ", "\"", "'", "\\", "\n", "\r\n", "\t", "#", "[[window]]", "]", "=", "{}", "þ", "日本", "e\u{301}", "\u{0}", "\u{1b}[31m", "\u{7f}", "\u{85}", "\u{2028}", "\u{10ffff}", "%41", "$HOME", "~"];
+        for seed in 1..=seeds(500) {
+            let mut rng = Rng(seed);
+            let text = |rng: &mut Rng| (rng.below(4) > 0).then(|| (0..rng.below(8)).map(|_| *rng.pick(PARTS)).collect::<String>());
+            let launch = build((0..1 + rng.below(4)).map(|_| (0..1 + rng.below(4)).map(|_| tab(text(&mut rng).as_deref(), text(&mut rng).as_deref())).collect()).collect());
+            assert_eq!(parse(&render(&launch)), Some(launch), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_written_is_no_trouble() {
+        let dir = temp("blocked");
+        std::fs::write(&dir, "a file where the folder should be").unwrap();
+        let mut saver = Saver::at(dir.clone(), true);
+        assert!(!saver.active() && saver.load().is_none());
+        saver.update(&build(vec![vec![tab(None, Some("/tmp"))]]));
+        std::fs::remove_file(&dir).unwrap();
+        // One that is there but is no file.
+        std::fs::create_dir_all(dir.join("session.toml/x")).unwrap();
+        let mut saver = Saver::at(dir.clone(), true);
+        assert!(saver.active() && saver.load().is_none());
+        saver.update(&build(vec![vec![tab(None, Some("/tmp"))]]));
+        saver.update(&build(vec![]));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

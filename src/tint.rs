@@ -132,4 +132,39 @@ mod tests {
         assert_eq!(off.background(PLAIN, Some("nas"), Some(Path::new("/w"))), None);
         assert_eq!(off.background(PLAIN, Some("pi"), None), Some(red));
     }
+
+    #[test]
+    fn hosts_of_every_form() {
+        for (command, expected) in [
+            ("ssh -l me pi", Some("pi")),
+            ("ssh -o User=me -J jump pi", Some("pi")),
+            ("ssh -oUser=me pi", Some("pi")),
+            ("ssh -Jjump,other pi", Some("pi")),
+            ("ssh -tt pi top", Some("pi")),
+            ("ssh me@host@pi", Some("pi")),
+            ("ssh ssh://pi/", Some("pi")),
+            ("ssh fe80::1", Some("fe80::1")),
+            ("ssh me@", None),
+            ("  ssh   pi  ", Some("pi")),
+            ("sudo ssh pi", None),
+            ("sshfs pi:/x y", None),
+            ("A=1", None),
+        ] {
+            assert_eq!(host(command), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_tint_can_be_told_from_every_theme() {
+        for (name, theme) in &config::THEMES {
+            let tints = Tints { hosts: true, listed: Vec::new() };
+            for host in ["pi", "nas", "vps", "a", "b", "c", "d", "e", "f"] {
+                let tint = tints.background(theme.background, Some(host), None).unwrap();
+                let far: i32 = (0..3).map(|i| (tint[i] as i32 - theme.background[i] as i32).abs()).sum();
+                assert!(far >= 12, "{host} in {name}: {tint:?}");
+                // And the same each time.
+                assert_eq!(tints.background(theme.background, Some(host), None), Some(tint));
+            }
+        }
+    }
 }

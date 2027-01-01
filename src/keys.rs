@@ -132,6 +132,7 @@ pub fn paste(text: &str, mode: TermMode) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::fuzz::{Rng, seeds};
 
     fn enc(key: Key, text: Option<&str>, mods: Mods, meta: bool, mode: TermMode) -> String {
         String::from_utf8(encode(&key, text, mods, meta, mode).unwrap()).unwrap()
@@ -181,5 +182,94 @@ mod tests {
     fn paste_cannot_escape_its_brackets() {
         assert_eq!(paste("a\x1b[201~\nrm", TermMode::BRACKETED_PASTE), b"\x1b[200~a[201~\nrm\x1b[201~");
         assert_eq!(paste("a\r\nb\n", TermMode::empty()), b"a\rb\r");
+    }
+
+    #[test]
+    fn every_named_key_with_every_modifier() {
+        use NamedKey::*;
+        let letters = [(ArrowUp, 'A'), (ArrowDown, 'B'), (ArrowRight, 'C'), (ArrowLeft, 'D'), (Home, 'H'), (End, 'F')];
+        let first = [(F(1), 'P'), (F(2), 'Q'), (F(3), 'R'), (F(4), 'S')];
+        let codes = [
+            (Insert, 2), (Delete, 3), (PageUp, 5), (PageDown, 6), (F(5), 15), (F(6), 17), (F(7), 18), (F(8), 19), (F(9), 20), (F(10), 21), (F(11), 23), (F(12), 24),
+        ];
+        for bits in 0..8 {
+            let mut mods = Mods::empty();
+            for (bit, flag) in [(1, Mods::SHIFT), (2, Mods::ALT), (4, Mods::CONTROL)] {
+                mods.set(flag, bits & bit != 0);
+            }
+            // What xterm adds: 1 and the sum of Shift 1, Alt 2 and Control 4.
+            let n = bits + 1;
+            let press = |key, mode| enc(Key::Named(key), None, mods, false, mode);
+            let words = bits == 2;
+            for (key, letter) in letters {
+                if words && matches!(key, ArrowLeft | ArrowRight) {
+                    continue;
+                }
+                let (plain, app) = (press(key, TermMode::empty()), press(key, TermMode::APP_CURSOR));
+                let want = if bits == 0 { [format!("\x1b[{letter}"), format!("\x1bO{letter}")] } else { [format!("\x1b[1;{n}{letter}"), format!("\x1b[1;{n}{letter}")] };
+                assert_eq!([plain, app], want, "{key:?} {mods:?}");
+            }
+            for (key, letter) in first {
+                assert_eq!(press(key, TermMode::APP_CURSOR), if bits == 0 { format!("\x1bO{letter}") } else { format!("\x1b[1;{n}{letter}") });
+            }
+            for (key, code) in codes {
+                if words && key == Delete {
+                    continue;
+                }
+                assert_eq!(press(key, TermMode::empty()), if bits == 0 { format!("\x1b[{code}~") } else { format!("\x1b[{code};{n}~") });
+            }
+        }
+    }
+
+    #[test]
+    fn the_keys_that_type() {
+        let (none, shift, ctrl, alt) = (Mods::empty(), Mods::SHIFT, Mods::CONTROL, Mods::ALT);
+        for (key, mods, sent) in [
+            (NamedKey::Enter, none, "\r"), (NamedKey::Enter, shift, "\x1b\r"), (NamedKey::Enter, alt, "\x1b\r"), (NamedKey::Enter, ctrl, "\r"),
+            (NamedKey::Tab, none, "\t"), (NamedKey::Tab, shift, "\x1b[Z"), (NamedKey::Escape, none, "\x1b"),
+            (NamedKey::Backspace, none, "\x7f"), (NamedKey::Backspace, ctrl, "\x08"), (NamedKey::Backspace, alt, "\x1b\x7f"), (NamedKey::Backspace, shift, "\x7f"),
+            (NamedKey::Space, none, " "), (NamedKey::Space, shift, " "), (NamedKey::Space, ctrl, "\0"),
+            (NamedKey::ArrowLeft, alt, "\x1bb"), (NamedKey::ArrowRight, alt, "\x1bf"), (NamedKey::ArrowLeft, alt | shift, "\x1b[1;4D"),
+        ] {
+            let text = if key == NamedKey::Space { Some(" ") } else { None };
+            assert_eq!(enc(Key::Named(key), text, mods, false, TermMode::empty()), sent, "{key:?} {mods:?}");
+        }
+        // Nothing is known for this one.
+        assert_eq!(encode(&Key::Named(NamedKey::F(19)), None, none, false, TermMode::empty()), None);
+        assert_eq!(encode(&Key::Named(NamedKey::F(19)), Some(""), none, false, TermMode::empty()), None);
+    }
+
+    #[test]
+    fn control_with_every_character() {
+        let press = |c: char, mods, meta| encode(&Key::Character(c.into()), Some(&c.to_string()), mods, meta, TermMode::empty()).unwrap();
+        for c in 'a'..='z' {
+            let code = c as u8 & 0x1f;
+            assert_eq!(press(c, Mods::CONTROL, false), [code]);
+            assert_eq!(press(c.to_ascii_uppercase(), Mods::CONTROL | Mods::SHIFT, false), [code]);
+            assert_eq!(press(c, Mods::CONTROL | Mods::ALT, true), [0x1b, code]);
+        }
+        for (c, code) in [('@', 0), ('[', 0x1b), ('\\', 0x1c), (']', 0x1d), ('^', 0x1e), ('_', 0x1f), ('/', 0x1f), ('?', 0x7f), ('2', 0), ('8', 0x7f)] {
+            assert_eq!(press(c, Mods::CONTROL, false), [code], "{c}");
+        }
+        // Those that have none type what they are.
+        for c in ['1', '9', '0', ';', ',', 'þ', 'æ'] {
+            assert_eq!(press(c, Mods::CONTROL, false), c.to_string().as_bytes(), "{c}");
+        }
+    }
+
+    #[test]
+    fn a_paste_has_one_end_whatever_is_in_it() {
+        const PARTS: &[&str] = &["a", "\n", "\r\n", "\r", "\x1b", "\x1b[201~", "[201~", "\x1b[200~", "\x03", "\x1b\x1b[201~[201~", "þ", "日本", "\t", "\x1b[2\x1b01~", "\x1b[2\x0301~"];
+        for seed in 1..=seeds(500) {
+            let mut rng = Rng(seed);
+            let text: String = (0..rng.below(12)).map(|_| *rng.pick(PARTS)).collect();
+            let sent = String::from_utf8(paste(&text, TermMode::BRACKETED_PASTE)).unwrap();
+            let inner = sent.strip_prefix("\x1b[200~").and_then(|s| s.strip_suffix("\x1b[201~")).unwrap();
+            assert!(!inner.contains(['\x1b', '\x03']), "seed {seed}: {sent:?}");
+            // Without the brackets a line ends as Return does.
+            let plain = String::from_utf8(paste(&text, TermMode::empty())).unwrap();
+            assert!(!plain.contains('\n'), "seed {seed}");
+            assert_eq!(plain.replace('\r', "\n"), text.replace("\r\n", "\n").replace('\r', "\n"), "seed {seed}");
+        }
     }
 }

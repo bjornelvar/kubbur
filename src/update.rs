@@ -70,4 +70,23 @@ mod tests {
             assert_eq!(released(url), None, "{url}");
         }
     }
+
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        for (newest, running, newer) in [
+            ("0.9.1", "0.9.0 dev", true),
+            ("0.10.0", "0.9.9", true),
+            ("1.0.0", "0.99.99", true),
+            ("1.0.0", "1.0.0 build 3", false),
+            ("0.9", "0.10", false),
+            ("0.9.0.1", "0.9.0", true),
+            ("0.9", "0.9.0", false),
+            ("4294967296.0", "0.9.0", false),
+            ("0.9.1\n", "0.9.0", false),
+            ("-1.0", "0.9.0", false),
+            ("9.0.0", "", false),
+        ] {
+            assert_eq!(text(newest, running).is_some(), newer, "{newest} {running}");
+        }
+    }
 }

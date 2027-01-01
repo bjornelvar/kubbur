@@ -256,4 +256,78 @@ mod tests {
         let (_, marks) = run(&[format!("\x1b]133;C;cmdline_url={command}\x07").as_bytes()]);
         assert_eq!(marks, vec![(0, Mark::CommandStart(Some("é".repeat(MAX_COMMAND))))]);
     }
+
+    fn marks(input: &str) -> Vec<Mark> {
+        run(&[input.as_bytes()]).1.into_iter().map(|(_, mark)| mark).collect()
+    }
+
+    #[test]
+    fn what_each_mark_says() {
+        let nested = |name: &str| Source::Nested(Some(name.into()));
+        for (body, mark) in [
+            ("133;A", Mark::PromptStart(Source::Nested(None))),
+            ("133;A;kubbur=local", Mark::PromptStart(Source::Local)),
+            ("133;A;aid=3;kubbur=local", Mark::PromptStart(Source::Local)),
+            ("133;A;kubbur=Linux/bash;k=s", Mark::PromptStart(nested("Linux/bash"))),
+            ("133;A;kubbur=", Mark::PromptStart(nested(""))),
+            ("133;A;kubbur=a b", Mark::PromptStart(Source::Nested(None))),
+            ("133;B", Mark::InputReady),
+            ("133;B;x", Mark::InputReady),
+            ("133;C", Mark::CommandStart(None)),
+            ("133;C;other=x", Mark::CommandStart(None)),
+            ("133;C;cmdline_url=", Mark::CommandStart(Some(String::new()))),
+            ("133;C;cmdline_url=a;b=c", Mark::CommandStart(Some("a;b=c".into()))),
+            ("133;D", Mark::CommandEnd(None, Source::Nested(None))),
+            ("133;D;0", Mark::CommandEnd(Some(0), Source::Nested(None))),
+            ("133;D;130;kubbur=Darwin/zsh", Mark::CommandEnd(Some(130), nested("Darwin/zsh"))),
+            ("133;D;kubbur=local", Mark::CommandEnd(None, Source::Local)),
+            ("133;N;12", Mark::Numbers(Some(12))),
+            ("133;N", Mark::Numbers(None)),
+            ("133;N;-1", Mark::Numbers(None)),
+            ("7;file:///", Mark::Cwd("/".into())),
+            ("7;file://localhost/a", Mark::Cwd("/a".into())),
+            ("7;file:///%C3%BE%2f%3b", Mark::Cwd("/þ/;".into())),
+        ] {
+            for end in ["\x07", "\x1b\\"] {
+                let (data, found) = run(&[format!("<\x1b]{body}{end}>").as_bytes()]);
+                assert_eq!(data, b"<>", "{body}");
+                assert_eq!(found.len(), 1, "{body}");
+                assert_eq!(found[0], (1, clone(&mark)), "{body}");
+            }
+        }
+    }
+
+    fn clone(mark: &Mark) -> Mark {
+        match mark {
+            Mark::PromptStart(source) => Mark::PromptStart(source.clone()),
+            Mark::InputReady => Mark::InputReady,
+            Mark::CommandStart(command) => Mark::CommandStart(command.clone()),
+            Mark::CommandEnd(exit, source) => Mark::CommandEnd(*exit, source.clone()),
+            Mark::Numbers(lines) => Mark::Numbers(*lines),
+            Mark::Cwd(path) => Mark::Cwd(path.clone()),
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_mark_is_dropped_or_let_through() {
+        // Known to be ours but senseless: gone.
+        for body in ["133;", "133;Z", "133;AB", "7;", "7;/tmp", "7;file:/x", "7;file://pi/x", "7;http:///x"] {
+            assert_eq!(run(&[format!("a\x1b]{body}\x07b").as_bytes()]), (b"ab".to_vec(), vec![]), "{body}");
+        }
+        // Somebody else's: as it came.
+        for text in ["\x1b]1337;x\x07", "\x1b]1330;A\x07", "\x1b]77;x\x07", "\x1b]0;133;A\x07", "\x1b[133;7m", "\x1b]133;A\x1b[31m", "]133;A\x07"] {
+            let (data, marks) = run(&[text.as_bytes()]);
+            assert!(marks.is_empty() && data == text.as_bytes(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn escapes_in_a_command() {
+        for (sent, command) in [
+            ("%41%7e", "A~"), ("100%", "100%"), ("%", "%"), ("%4", "%4"), ("%zz", "%zz"), ("%%41", "%A"), ("%2541", "%41"),
+            ("%0a%0A", "\n\n"), ("a+b", "a+b"), ("%ff", "\u{fffd}"), ("%e6%97%a5", "日"), ("日", "日"),
+        ] {
+            assert_eq!(marks(&format!("\x1b]133;C;cmdline_url={sent}\x07")), [Mark::CommandStart(Some(command.into()))], "{sent}");
+        }
+    }
 }

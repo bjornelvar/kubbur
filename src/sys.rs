@@ -221,3 +221,88 @@ pub fn clock_offset(time: i64) -> i64 {
         local.offset as i64
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn a_terminal_has_the_size_it_was_given() {
+        let size = WindowSize { rows: 21, columns: 83, width: 830, height: 420 };
+        let (ours, its) = open_terminal(size).unwrap();
+        let told = || {
+            let out = Command::new("stty").arg("size").stdin(Stdio::from(its.try_clone().unwrap())).output().unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(told(), "21 83\n");
+        set_size(&ours, WindowSize { rows: 5, columns: 1000, ..size }).unwrap();
+        assert_eq!(told(), "5 1000\n");
+        // What is not a terminal has none.
+        assert!(set_size(&File::open("/dev/null").unwrap(), size).is_err());
+    }
+
+    #[test]
+    fn typing_is_hidden_only_where_lines_are_read_without_echo() {
+        let (_ours, its) = open_terminal(WindowSize { rows: 2, columns: 2, width: 0, height: 0 }).unwrap();
+        for (settings, hidden) in [("sane", false), ("-echo", true), ("echo", false), ("-echo -icanon", false)] {
+            let out = Command::new("stty").args(settings.split(' ')).stdin(Stdio::from(its.try_clone().unwrap())).status().unwrap();
+            assert!(out.success() && hides_typing(&its) == hidden, "{settings}");
+        }
+        assert!(!hides_typing(&File::open("/dev/null").unwrap()));
+    }
+
+    #[test]
+    fn waiting_says_which_can_be_read() {
+        let ((mut a, a_end), (mut b, b_end)) = (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
+        let fds = [a_end.as_raw_fd(), b_end.as_raw_fd()];
+        let now = || wait(fds, Some(Duration::ZERO)).unwrap();
+        assert_eq!(now(), [false, false]);
+        let start = Instant::now();
+        assert_eq!(wait(fds, Some(Duration::from_millis(60))).unwrap(), [false, false]);
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        b.write_all(b"x").unwrap();
+        assert_eq!(wait(fds, None).unwrap(), [false, true]);
+        a.write_all(b"x").unwrap();
+        assert_eq!(now(), [true, true]);
+        (&b_end).read_exact(&mut [0]).unwrap();
+        assert_eq!(now(), [true, false]);
+        // The other end is gone: there is something to read, which is the end.
+        drop(b);
+        assert_eq!(now(), [true, true]);
+        assert!(wait([-1, 0], None).is_err() && wait([0, FD_SETSIZE as RawFd], None).is_err());
+    }
+
+    #[test]
+    fn a_file_is_locked_for_one() {
+        let path = std::env::temp_dir().join(format!("kubbur-lock-test-{}", std::process::id()));
+        let open = || File::options().create(true).append(true).open(&path).unwrap();
+        let (one, two) = (open(), open());
+        assert!(lock(&one) && lock(&one) && !lock(&two));
+        drop(one);
+        assert!(lock(&two));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn the_clock_on_the_wall_is_at_most_a_day_ahead() {
+        for time in [0, 1_700_000_000, 4_000_000_000, -1_000_000_000] {
+            let offset = clock_offset(time);
+            assert!(offset.abs() <= 26 * 3600 && offset % 60 == 0 || time < 0, "{time}: {offset}");
+        }
+    }
+
+    #[test]
+    fn a_signal_reaches_a_process_once() {
+        let mut child = Command::new("sleep").arg("50").spawn().unwrap();
+        let id = child.id() as i32;
+        assert!(kill(id, 0) && kill(id, SIGKILL));
+        assert!(!child.wait().unwrap().success());
+        assert!(!kill(id, 0));
+    }
+}
