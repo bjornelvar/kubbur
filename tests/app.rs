@@ -760,6 +760,25 @@ fn search_goes_to_what_it_finds() {
 }
 
 #[test]
+fn search_stays_where_it_is_while_more_is_printed() {
+    let app = App::start("staying");
+    app.run("clear; for i in {1..200}; do echo line $i.; done; (sleep 3; echo line 201.; : > ~/more) &|");
+    pause(300);
+    app.key("super+f");
+    app.keys("line");
+    // Far enough up for it to have scrolled.
+    app.xdotool(&["key", "--repeat", "60", "--delay", "5", "Return"]);
+    pause(300);
+    let before = app.seen();
+    assert_eq!(app.read("more"), "", "too slow to tell");
+    assert!(before.contains("line 140.") && !before.contains("line 200."), "{before}");
+    wait("more output", || app.home.join("more").exists().then_some(()));
+    pause(600);
+    app.key("Return shift+Return");
+    assert_eq!(app.seen(), before);
+}
+
+#[test]
 fn a_question_becomes_a_command_on_the_prompt() {
     let mut app = App::prepare("ask");
     app.write(".config/kubbur/config.toml", &format!("{CONFIG}[ask]\ncommand = ['~/bin/tool', 'an argument']\n"));
@@ -996,6 +1015,25 @@ fn colours_are_drawn_as_they_are_meant() {
     let picture = app.picture();
     let empty = |column| picture.count(column, 0, GROUND);
     assert!(empty(0).0 < empty(0).1 && empty(1).0 == empty(1).1 && empty(2).0 < empty(2).1, "{:?}", [0, 1, 2].map(empty));
+}
+
+#[test]
+fn lines_are_drawn_where_they_belong() {
+    let app = App::start("lines");
+    app.run("clear; printf '\\e[9m  \\e[0m  \\e[4m  \\e[0m\\n\\n'");
+    pause(300);
+    let picture = app.picture();
+    let height = (picture.height - 2 * PADDING) / ROWS;
+    let width = (picture.width - 2 * PADDING) / COLUMNS;
+    // How far down in the cell there is anything, in hundredths.
+    let drawn = |column: i32| {
+        let rows = (0..height).filter(|y| picture.at(PADDING + column * width + width / 2, PADDING + y) != GROUND);
+        rows.map(|y| y * 100 / height).collect::<Vec<_>>()
+    };
+    let (through, none, under) = (drawn(0), drawn(2), drawn(4));
+    assert!(!through.is_empty() && through.iter().all(|y| (35..70).contains(y)), "{through:?}");
+    assert!(!under.is_empty() && under.iter().all(|y| (75..100).contains(y)), "{under:?}");
+    assert_eq!(none, []);
 }
 
 #[test]

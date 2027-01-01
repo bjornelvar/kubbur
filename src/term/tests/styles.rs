@@ -115,6 +115,6 @@ fn cells_without_extras_have_none_allocated() {
 
 #[test]
 fn so_many_numbers_and_no_more() {
-    let flags = |numbers: usize| Screen::new(5, 1, &format!("\x1b[{}1mx", "0;".repeat(numbers - 1))).cell(0, 0).flags;
+    let flags = |numbers: usize| Screen::new(5, 1, &format!("\x1b[{}1mx", "1;".repeat(numbers - 1))).cell(0, 0).flags;
     assert_eq!((flags(32), flags(33), flags(500)), (Flags::BOLD, Flags::empty(), Flags::empty()));
 }

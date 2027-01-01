@@ -228,6 +228,13 @@ mod tests {
     }
 
     #[test]
+    fn an_accent_stored_by_itself_is_not_searched_for() {
+        // Known, see docs/NOTES.md. Some file names on a Mac are like this.
+        let t = term(30, 5, "o\u{301}");
+        assert_eq!((all(&t, "ó").len(), all(&t, "o").len()), (0, 1));
+    }
+
+    #[test]
     fn wide_characters_do_not_break_matches() {
         let t = term(20, 5, "日本語x");
         // Each wide character takes two cells; a match ending on one ends on its spacer.
